@@ -77,7 +77,7 @@ Rules that follow from it:
   `cancelled`, still write the log and run the check unless `--no-check`. The panel shows it in red.
 - **Tests:** cancel a sleeping fake; cancel with no run returns 2.
 
-### 5. `delegate revert STEP`
+### 5. `delegate revert STEP`: DONE in Step 13
 - **Why:** when a worker goes off the rails, undoing its edits by hand without losing Claude's own uncommitted
   tests and plan is error-prone.
 - **What:** use what v0.2 already stores: `before/` copies of the files that were changed before the run, and

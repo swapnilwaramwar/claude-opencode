@@ -451,6 +451,41 @@ no log end, no check and no status are written.
 
 ---
 
+## Step 13: `delegate revert STEP`
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** when a worker goes off the rails, undoing its edits by hand without losing Claude's own uncommitted
+tests and plan is error-prone. Every run already stores what is needed to undo it.
+
+**Change (in `delegate.py`, standard library only):**
+- `delegate revert STEP [--root R]`.
+  - When `current.json` says `"status": "running"` with a live `"pid"`: print `A run is in progress (pid <pid>)`
+    and return 2.
+  - The run is `latest_run_dir(root, STEP)`. No run: `No run found for Step <STEP>`, return 2. No `check.json`
+    in it: `No check for Step <STEP>: run "delegate check <STEP>" first`, return 2.
+- Paths to undo: the `changed_files` of that run's `check.json`, **except** `PLAN.md`, anything under `tests/`
+  and anything under `.delegate/`. Each path, in sorted order, using the run's `before.json` (`old`) and
+  `before/` folder:
+  1. `before/<path>` exists: copy it back (create parent folders). Print `restored <path>`.
+  2. else the path is in `old["files"]` with the value `None` (it was gone before the run): delete it if it is
+     there now. Print `deleted <path>`.
+  3. else the path is in `old["files"]` with a hash (a file over 1 MB, never copied): leave it. Print
+     `skipped <path> (no copy)`.
+  4. else, when `old["files_source"] == "git"`: the file was clean before the run. If `git show HEAD:<path>`
+     succeeds, write those bytes back (`restored <path>`); otherwise the worker added it: delete it
+     (`deleted <path>`).
+  5. else (a walked folder, and the path was not there): the worker added it: delete it (`deleted <path>`).
+- Remove folders left empty by a delete, up to (not including) the root.
+- Print `Reverted Step <STEP>: <n> restored, <m> deleted, <k> skipped` last, and return 0.
+- **Speed:** works only on the listed paths; no snapshot of the whole project.
+- `README.md`: a `delegate revert N` row in the Commands table: what it restores, that it never touches
+  `PLAN.md` or `tests/`, and that it refuses during a run.
+
+**Done when:** `python3 -m unittest tests.test_revert -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -551,3 +586,11 @@ no log end, no check and no status are written.
 - Not done or unsure: README has no list of statuses, so `cancelled` is only in the new row. `current.json` already says `cancelled` before the check ends (cancel returns then).
 - Reviewer should look at: the post-close wait loop in `run_worker`, and the `break` after a cancel in the fallback loop of `cmd_run`.
 - Review (Claude): written by a Sonnet subagent (free quotas out). Diff matches the spec; a cancel never falls back or retries; the post-close wait now runs in 0.2 s slices with the same limit. Accepted as is: `delegate cancel` returns once the status leaves `running`, which happens before the check ends (the same as `timed_out`). Mod (Claude): `cancelled` runs are red and get one toast `Step N: cancelled`; mod tests 11/11. Full suite 107/107 (25 s, over the 20 s budget: see follow-up in Step 10).
+
+### Step 13: `delegate revert`: DONE
+- Changed: `delegate.py`: added `cmd_revert`, helper `remove_empty_parents` and the `revert` subcommand.
+- Changed: `README.md`: added a `delegate revert N` row to the Commands table.
+- Step tests: 9 passed / 0 failed   Full suite: 116 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: a missing `before.json` is treated as empty (every path then goes to case 5 and is deleted); a file whose parent path is a file or a symlink is only unlinked, not followed.
+- Review (Claude): written by a Sonnet subagent (free quotas out). Claude fixed two edges: a missing `before.json` made every listed path look new, so revert would have deleted them all (now it refuses, returns 2); a path in `check.json` that resolves outside the project is skipped. Both checked by hand in a scratch repo. Version 0.3.0 (v0.3 is complete); `tests/test_setup.py` and the mod's `plugin.json` follow.

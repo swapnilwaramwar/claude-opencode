@@ -108,6 +108,7 @@ Every command takes `--root DIR` (default: the current folder).
 | `delegate diff N` | Prints the `diff.patch` of the latest run of Step N. |
 | `delegate status [--json]` | Shows the latest run: step, status, model, times, why it stopped, check result. |
 | `delegate cancel [--no-check]` | Stops the running worker (no fallback model, no retry), checks the run unless `--no-check`, sets the status to `cancelled` and waits up to 20 s for the run to end. Returns 0 when stopped, 1 if it did not stop in 20 s, 2 when no run is in progress. |
+| `delegate revert N [--root R]` | Undoes the worker's edits from the latest run of Step N (the files in its `check.json`): puts back each file from the run's `before/` copy, or from `git HEAD` if it was clean, and deletes files the worker added (and folders left empty). Files over 1 MB with no copy are skipped. Never touches `PLAN.md`, `tests/` or `.delegate/`. Refuses during a run (returns 2); needs `delegate check N` first. |
 | `delegate --version` | Prints the version. |
 
 ```sh
@@ -270,8 +271,8 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.2.1 plus three v0.3 features: auto-retry, scoped handoff and `delegate cancel`. The next features
-(`delegate revert`, other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
+This is v0.3.0: auto-retry, scoped handoff, `delegate cancel` and `delegate revert` joined the v0.2 referee.
+The next features (other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
 under one rule: nothing may slow down the normal path.
 
 claude-opencode was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and

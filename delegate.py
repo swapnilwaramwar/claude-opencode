@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
 DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]
 DEFAULT_TIMEOUT_SECONDS = 1800
@@ -965,6 +965,87 @@ def cmd_cancel(args):
     return 1
 
 
+def remove_empty_parents(root, path):
+    root = Path(root)
+    parent = path.parent
+    while parent != root and root in parent.parents:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
+def cmd_revert(args):
+    root = Path(args.root)
+    try:
+        current = json.loads((root / ".delegate" / "current.json").read_text())
+    except (OSError, ValueError):
+        current = {}
+    pid = current.get("pid") if isinstance(current, dict) else None
+    if (isinstance(current, dict) and current.get("status") == "running"
+            and isinstance(pid, int) and pid_alive(pid)):
+        print(f"A run is in progress (pid {pid})")
+        return 2
+    run_dir = latest_run_dir(root, args.step)
+    if run_dir is None:
+        print(f"No run found for Step {args.step}")
+        return 2
+    try:
+        check = json.loads((run_dir / "check.json").read_text())
+    except (OSError, ValueError):
+        print(f'No check for Step {args.step}: run "delegate check {args.step}" first')
+        return 2
+    try:
+        old = json.loads((run_dir / "before.json").read_text())
+    except (OSError, ValueError):
+        # Without the snapshot every path would look new and be deleted: refuse instead.
+        print(f"No before.json for Step {args.step}: nothing to revert to")
+        return 2
+    old_files = old.get("files", {})
+    root_resolved = root.resolve()
+
+    restored = deleted = skipped = 0
+    for rel in sorted(check.get("changed_files", [])):
+        if rel == "PLAN.md" or rel.startswith("tests/") or rel == ".delegate" or rel.startswith(".delegate/"):
+            continue
+        target = root / rel
+        if not target.resolve().is_relative_to(root_resolved):
+            print(f"skipped {rel} (outside the project)")
+            skipped += 1
+            continue
+        saved = run_dir / "before" / rel
+        content = None
+        if saved.is_file():
+            content = saved.read_bytes()
+        elif rel in old_files and old_files[rel] is None:
+            pass
+        elif rel in old_files:
+            print(f"skipped {rel} (no copy)")
+            skipped += 1
+            continue
+        elif old.get("files_source") == "git":
+            try:
+                result = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
+            except OSError:
+                result = None
+            if result is not None and result.returncode == 0:
+                content = result.stdout
+        if content is not None:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            print(f"restored {rel}")
+            restored += 1
+        else:
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+                remove_empty_parents(root, target)
+            print(f"deleted {rel}")
+            deleted += 1
+    print(f"Reverted Step {args.step}: {restored} restored, {deleted} deleted, {skipped} skipped")
+    return 0
+
+
 def cmd_check(args):
     code, _, _ = perform_check(Path(args.root), args.step)
     return code
@@ -1041,6 +1122,11 @@ def main(argv=None):
     cancel_parser.add_argument("--no-check", action="store_true")
     cancel_parser.add_argument("--root", default=".")
     cancel_parser.set_defaults(func=cmd_cancel)
+
+    revert_parser = subparsers.add_parser("revert")
+    revert_parser.add_argument("step")
+    revert_parser.add_argument("--root", default=".")
+    revert_parser.set_defaults(func=cmd_revert)
 
     check_parser = subparsers.add_parser("check")
     check_parser.add_argument("step")
