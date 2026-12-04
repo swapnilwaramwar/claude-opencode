@@ -5,7 +5,7 @@ The general rules are in your global rules file (`~/.config/opencode/AGENTS.md`)
 
 ## Commands (run from the project root)
 - One test file: `python3 -m unittest tests.test_cli -v`
-- Full test suite: `python3 -m unittest discover -s tests`
+- Full test suite: `python3 -m unittest discover -s tests` (or `python3 tests/parallel.py`: the same tests, one process per module, ~3x faster)
 
 ## Project notes
 - `delegate.py` is one file, Python 3.10+, standard library only (no pip installs).

@@ -636,3 +636,9 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 - Not done or unsure: a `test_globs` value in config that is not a list falls back to the default.
 - Reviewer should look at: `compile_glob` (`**/` vs other `**`), and that `snapshot` in git mode counts only existing regular files from `ls-files -c -o`.
 - Review (Claude): written by a Sonnet subagent. Diff matches the spec. On this repo a snapshot takes 19 ms and now also protects `mod/hooks/register.test.tsx`. Mod (Claude): the edit-size guard skips paths matching the project's `test_globs` (same defaults and glob rules, ported to TypeScript), keeping its old folder rule; 2 new mod tests, 13/13. Known, not fixed: `git ls-files` quotes non-ASCII paths (an older limit of the `files` map too). Full suite 129/129 in 30 s: over budget, next chore.
+
+### Chore (Claude): the test suite back under 20 s: DONE
+- Measured: setUp 35 ms and a full fake run 113 ms per test, so `delegate` itself is lean; the suite was slow because it has 129 tests, and the watchdog tests waited 1-2 s each in real time.
+- Watchdog tests: idle 1 s -> 0.5 s, timeouts 2 s / 1.5 s -> 1 s / 0.8 s (same behaviour tested).
+- New `tests/parallel.py`: runs each test module in its own process at the same time and prints a unittest-style `Ran N tests` / `OK` summary. 129 tests in 8.5 s (three runs), against 26 s serial. This repo's `.delegate/config.json` uses it as `test_command`; CI keeps the serial `discover`.
+

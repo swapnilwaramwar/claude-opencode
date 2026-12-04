@@ -83,7 +83,7 @@ class WatchdogTest(Base):
         self.assertIn("unattended", delegate.PROMPT)
 
     def test_idle_worker_is_stopped(self):
-        self.configure(idle_seconds=1, timeout_seconds=60)
+        self.configure(idle_seconds=0.5, timeout_seconds=60)
         self.fake_plan(print=["partial work"], sleep=40)
         code, seconds = self.timed_run()
         self.assertEqual(code, 1)
@@ -96,7 +96,7 @@ class WatchdogTest(Base):
         self.assertIn("partial work", (self.root / state["log"]).read_text())
 
     def test_overall_timeout_stops_a_chatty_worker(self):
-        self.configure(idle_seconds=60, timeout_seconds=2)
+        self.configure(idle_seconds=60, timeout_seconds=1)
         self.fake_plan(chatter=True)
         code, seconds = self.timed_run()
         self.assertEqual(code, 1)
@@ -107,23 +107,23 @@ class WatchdogTest(Base):
     def test_flags_override_the_config(self):
         self.configure(idle_seconds=60, timeout_seconds=60)
         self.fake_plan(sleep=40)
-        code, seconds = self.timed_run("--idle", "1")
+        code, seconds = self.timed_run("--idle", "0.5")
         self.assertEqual((code, self.current()["stopped_because"]), (1, "idle"))
         self.assertLess(seconds, 12)
         self.fake_plan(chatter=True)
-        code, seconds = self.timed_run("--timeout", "1.5")
+        code, seconds = self.timed_run("--timeout", "0.8")
         self.assertEqual((code, self.current()["stopped_because"]), (1, "timeout"))
         self.assertLess(seconds, 12)
 
     def test_worker_that_closes_its_output_but_keeps_running(self):
-        self.configure(idle_seconds=1, timeout_seconds=60)
+        self.configure(idle_seconds=0.5, timeout_seconds=60)
         self.fake_plan(print=["bye"], close_output=True, sleep=40)
         code, seconds = self.timed_run()
         self.assertEqual((code, self.current()["stopped_because"]), (1, "idle"))
         self.assertLess(seconds, 12)
 
     def test_grandchildren_are_stopped_too(self):
-        self.configure(idle_seconds=1, timeout_seconds=60)
+        self.configure(idle_seconds=0.5, timeout_seconds=60)
         self.fake_plan(grandchild=True, sleep=40)
         self.timed_run()
         child = int(Path(str(self.argv_file) + ".child").read_text())
@@ -167,7 +167,7 @@ class WatchdogTest(Base):
         self.assertEqual((config["timeout_seconds"], config["idle_seconds"]), (1800, 600))
 
     def test_status_shows_why_it_stopped(self):
-        self.configure(idle_seconds=1, timeout_seconds=60)
+        self.configure(idle_seconds=0.5, timeout_seconds=60)
         self.fake_plan(sleep=40)
         self.timed_run("--no-check")
         from io import StringIO

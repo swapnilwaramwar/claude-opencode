@@ -19,7 +19,7 @@ claude-opencode exists to save time and tokens. A feature that slows the normal 
 | Waiting added to a normal run (worker exits by itself) | 0.3 s or less | `test_normal_run_is_not_slowed_down` (fake worker, `--no-check`) |
 | `delegate check` overhead, test suite excluded | 0.5 s or less on this repo | time `delegate check` with `test_command` set to `true` |
 | Snapshot of a git repo with 10,000 files | 0.5 s or less | `git ls-files` only lists changed files, so keep it that way |
-| Full test suite of this repo | 20 s or less | `python3 -m unittest discover -s tests` |
+| Full test suite of this repo | 20 s or less | `python3 tests/parallel.py` (8.5 s at 129 tests; serial `discover` took 26 s) |
 | New features that cost time | opt-in, or they act only when something already failed | the review of each step |
 
 Rules that follow from it:

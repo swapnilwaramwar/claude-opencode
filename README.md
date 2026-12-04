@@ -290,6 +290,7 @@ python3 -m unittest discover -s tests
 claude plugin test mod
 ```
 
+`python3 tests/parallel.py` runs the same Python tests with one process per module, about three times faster.
 The tests never call the real opencode: they point `DELEGATE_OPENCODE` at a fake script.
 
 ## License
