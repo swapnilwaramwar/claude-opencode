@@ -111,6 +111,7 @@ Every command takes `--root DIR` (default: the current folder).
 | `delegate check N` | Checks the latest run of Step N again. First line: `Step N check: PASS` or `FAIL`. Returns 0 on PASS, 1 on FAIL, 2 when there is no run. |
 | `delegate diff N` | Prints the `diff.patch` of the latest run of Step N. |
 | `delegate status [--json]` | Shows the latest run: step, status, model, times, why it stopped, check result. |
+| `delegate status --all` | One line per step in `.delegate/runs/`: runs, last check result, total turns, tokens and cost. |
 | `delegate cancel [--no-check]` | Stops the running worker (no fallback model, no retry), checks the run unless `--no-check`, sets the status to `cancelled` and waits up to 20 s for the run to end. Returns 0 when stopped, 1 if it did not stop in 20 s, 2 when no run is in progress. |
 | `delegate revert N [--root R]` | Undoes the worker's edits from the latest run of Step N (the files in its `check.json`): puts back each file from the run's `before/` copy, or from `git HEAD` if it was clean, and deletes files the worker added (and folders left empty). Files over 1 MB with no copy are skipped. Never touches `PLAN.md`, `tests/` or `.delegate/`. Refuses during a run (returns 2); needs `delegate check N` first. |
 | `delegate --version` | Prints the version. |
@@ -190,6 +191,7 @@ crosses a folder), and `lib/**` allows everything under `lib/`. Only exact paths
   "idle_seconds": 600,
   "fallback_models": ["opencode/nemotron-3.5-super-vl-free"],
   "retries": 0,
+  "usage": true,
   "test_globs": ["tests/**", "test/**", "**/__tests__/**", "**/*_test.go", "**/*.spec.*", "**/*.test.*", "**/test_*.py"],
   "big_edit_lines": 60
 }
@@ -201,6 +203,8 @@ crosses a folder), and `lib/**` allows everything under `lib/`. Only exact paths
 - `fallback_models`: models to try, in order, when the provider refuses the current one. `[]` turns fallback off.
   Note: an account-wide limit (opencode's free usage limit) blocks every free model at once.
 - `retries`: how many times a failed check may go back to the worker (see Auto-retry). The `--retries` flag wins.
+- `usage`: `true` records the turns, tokens and cost of each run from `opencode export` (two more opencode calls,
+  made while the check runs). `delegate init` turns it on; an older `config.json` without the key keeps it off.
 - `test_globs`: which files count as tests (protected like `tests/`). `**/` matches any number of folders, `*` and `?` never cross a `/`.
   The default fits Python, Go and JavaScript layouts; set your own list to override it.
 - `big_edit_lines`: the edit-size guard of the mod.
@@ -266,7 +270,12 @@ as before. `current.json` records the runner as `opencode`, the preset name or `
       opencode.log     the live log, ANSI codes removed
       check.json       the check verdict
       diff.patch       what the worker changed
+      usage.json       turns, tokens and cost of the run (null for a non-opencode worker)
 ```
+
+`current.json` also has `elapsed_seconds` (first worker start to end of the last worker attempt, rounded to 0.1)
+and `usage` (`sessions`, `turns`, `tokens`, `input`, `output`, `cost`; `null` when none is known). Only the
+`opencode` runner collects usage, only with `"usage": true`, and in the background while the check runs.
 
 `run_id` is `STEP-<UTC time as %Y%m%dT%H%M%S%f>`, for example `2-20261204T120000123456`. If that folder already
 exists, `-2`, then `-3`, and so on is added, so no two runs share one folder.

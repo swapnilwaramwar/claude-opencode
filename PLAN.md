@@ -658,6 +658,45 @@ two or three times as long.
 
 ---
 
+## Step 19: time, turns, tokens and cost of every run
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** the project exists to save Claude's tokens, but nothing records what a run cost or how many turns the
+worker took, so a change like Step 11 cannot be measured.
+
+**Change (in `delegate.py`, standard library only):**
+- `current.json` gets `"elapsed_seconds"`: the seconds from the first worker start to the end of the last worker
+  attempt (all attempts), rounded to 0.1, written when the run ends (`null` before).
+- New function `collect_usage(root, step, since_ms)`: runs `opencode session list --format json -n 20` like
+  `find_session`, takes **every** session of this folder with title `Step <step>` created at or after
+  `since_ms - 1000`, runs `[find_opencode(), "export", <id>]` for each (cwd root, env `PWD`, output captured,
+  timeout 30 s), parses the JSON object that starts at the first `{` of the output, and sums over all messages
+  whose `info.role` is `"assistant"`: `turns` (their count), `tokens` (`info.tokens.total`), `input`, `output`
+  (`info.tokens.input` / `.output`) and `cost` (`info.cost`; missing values count as 0). Returns
+  `{"sessions": <n>, "turns": .., "tokens": .., "input": .., "output": .., "cost": ..}` (cost rounded to 6
+  places), or `None` when no session was found or every export failed. It never raises.
+- **Opt-in (changed during review):** only when `config.json` has `"usage": true`, which `delegate init` writes
+  into a new `config.json`. Without it a run makes no extra opencode call (Step 10's promise that a passing run
+  pays nothing, and every older test fake, depend on that). `elapsed_seconds` is always recorded.
+- **When:** only for the `opencode` runner (a template runner gets `"usage": null` and no export call). Start
+  `collect_usage` in a background thread as soon as a worker attempt ends, so it runs **while** that attempt's
+  check runs. If a retry follows, start a new collection after the retry's worker ends (the last one wins).
+  Join the last thread (at most 10 s) before the run returns. With `--no-check` it is joined at once.
+- `current.json` gets `"usage"` (the dict or `null`), and the run folder gets `usage.json` with the same value.
+- `delegate status` prints `elapsed: <seconds>s` and, when set,
+  `usage: <turns> turns, <tokens> tokens (<input> in, <output> out), $<cost with 2 decimals>`.
+- `delegate status --all`: one line per step that has runs in `.delegate/runs/`, in step order:
+  `Step <N>: <runs> runs, last <PASS|FAIL|no check>, <total turns> turns, <total tokens> tokens, $<total cost>`,
+  read from each run folder's `check.json` and `usage.json` (missing ones count as 0).
+- **Speed:** the collection overlaps the check, so a run whose suite takes longer than the export waits no longer
+  than now (the test checks it with a 1 s export and a 1.2 s suite).
+- `README.md`: the new `current.json` keys in "The `.delegate/` folder", the `status --all` row in Commands.
+
+**Done when:** `python3 -m unittest tests.test_usage -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -814,4 +853,16 @@ two or three times as long.
 - Panel: one yellow row per step running in a worktree (read with `$.fs.list` from `.delegate/worktrees/*/.delegate/current.json`); under PASS/FAIL the diff stat `+A -R in N files` and up to 6 file names; the end-of-run toast carries the diff stat. The `run` atom's shape is now `run-2` (its value gained fields).
 - `/delegate pause` and `/delegate resume`: a session-scoped atom turns the edit-size guard off and on (atoms are per session; nothing carries to other sessions). Not done: the optional per-file line count across several edits.
 - Fixed two old TypeScript warnings that `claude plugin validate` reported (glob escape in the guard, the test harness). Mod tests 16/16.
+
+
+### Step 19: time, turns, tokens and cost: DONE (Sonnet stopped as BLOCKED; Claude finished it)
+- Changed: `delegate.py`: `collect_usage`, `start_usage` (daemon thread, started after each worker attempt, joined <= 35 s at the end), `elapsed_seconds` and `usage` in `current.json`, `runs/<id>/usage.json`, `status` lines, `status --all`.
+- Changed: `README.md`: `usage.json` and the new `current.json` keys in the `.delegate/` folder, `status --all` row in Commands.
+- Step tests: 9 passed / 0 failed   Full suite: 175 run, 6 modules fail (test_allowed_globs, test_cancel, test_cli, test_retry, test_scoped, test_watchdog; about 22 tests)
+- Not done or unsure: the old tests cannot pass with the spec: their fake opencode treats every call as a worker run. It overwrites its argv file on each call (so the later `session list` / `export` calls replace the worker's argv that the tests read), `test_retry.test_passing_run_pays_nothing` asserts "no session list ... on a passing run" (3 calls now), and in the cancel and watchdog tests the fake runs its long sleep for `session list`/`export` and the run waits for it (35 s join, tests time out). I did not edit tests/.
+- Reviewer should look at: whether the old fakes should answer `session` and `export` quickly and log to a different place (tests/ edit by Claude), and `test_retry` line 145 should expect the export calls.
+- Review (Claude): the worker was right to stop. The spec was wrong: usage on every run adds two opencode calls to every run, which breaks Step 10's promise that a passing run pays nothing and every older test fake. Fix (spec changed above): opt-in with `"usage": true`, which `delegate init` writes; the join waits at most 10 s, not 35 s. `elapsed_seconds` is always recorded.
+- Real data found a real bug: through a pipe, opencode 1.19.3 cuts `export` at exactly 65,536 bytes, so the JSON never parsed and usage was always `null` on real runs. Now the export goes to a temporary file. The test fake now cuts its output on a pipe the same way; checked that the old pipe code gives `None` against it and the fixed code the right sums. Real Step 10 run: 19 turns, 837,558 tokens (most of them cache reads), $0.
+- Mod (Claude): the panel header shows `Step N · status · 1m 23s · 14k tok · $0.00` (a running step counts from its start; over an hour it shows `5h 10m`). Mod tests 18/18.
+- Step tests: 11 passed / 0 failed   Full suite: 177 passed / 0 failed (`tests/parallel.py`)
 

@@ -233,6 +233,77 @@ def find_session(root, step, since_ms):
     return max(candidates, key=lambda s: s.get("created", 0)).get("id")
 
 
+def collect_usage(root, step, since_ms):
+    """Sum turns, tokens and cost over every opencode session of this step started since since_ms. Never raises."""
+    try:
+        root_resolved = str(Path(root).resolve())
+        env = {**os.environ, "PWD": root_resolved}
+        opencode = find_opencode()
+        result = subprocess.run(
+            [opencode, "session", "list", "--format", "json", "-n", "20"],
+            cwd=root, env=env, capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        sessions = json.loads(result.stdout)
+        if not isinstance(sessions, list):
+            return None
+        wanted = [
+            item for item in sessions
+            if isinstance(item, dict) and isinstance(item.get("created"), (int, float))
+            and item.get("directory") == root_resolved and item.get("title") == f"Step {step}"
+            and item["created"] >= since_ms - 1000 and item.get("id")
+        ]
+        total = {"sessions": 0, "turns": 0, "tokens": 0, "input": 0, "output": 0, "cost": 0.0}
+        for item in wanted:
+            try:
+                # opencode cuts its export at 64 KB when stdout is a pipe: give it a real file.
+                with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as out:
+                    export = subprocess.run(
+                        [opencode, "export", str(item["id"])],
+                        cwd=root, env=env, stdout=out, stderr=subprocess.DEVNULL, timeout=30,
+                    )
+                    out.seek(0)
+                    text = out.read()
+                if export.returncode != 0:
+                    continue
+                data = json.loads(text[text.index("{"):])
+                part = {"turns": 0, "tokens": 0, "input": 0, "output": 0, "cost": 0.0}
+                for message in data.get("messages") or []:
+                    info = message.get("info") or {}
+                    if info.get("role") != "assistant":
+                        continue
+                    tokens = info.get("tokens") or {}
+                    part["turns"] += 1
+                    part["tokens"] += tokens.get("total") or 0
+                    part["input"] += tokens.get("input") or 0
+                    part["output"] += tokens.get("output") or 0
+                    part["cost"] += info.get("cost") or 0
+            except Exception:
+                continue
+            total["sessions"] += 1
+            for key, value in part.items():
+                total[key] += value
+        if total["sessions"] == 0:
+            return None
+        total["cost"] = round(total["cost"], 6)
+        return total
+    except Exception:
+        return None
+
+
+def start_usage(root, step, since_ms):
+    """Collect usage in a background thread; returns (thread, holder) where holder[0] is the result."""
+    holder = [None]
+
+    def work():
+        holder[0] = collect_usage(root, step, since_ms)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread, holder
+
+
 def failed_checks(verdict):
     """Return the names of failed checks in the specified order."""
     failed = []
@@ -777,6 +848,7 @@ def cmd_init(args):
                 "idle_seconds": DEFAULT_IDLE_SECONDS,
                 "fallback_models": DEFAULT_FALLBACK_MODELS,
                 "retries": DEFAULT_RETRIES,
+                "usage": True,
                 "test_globs": DEFAULT_TEST_GLOBS,
             },
         )
@@ -1133,6 +1205,8 @@ def cmd_run(args):
         "provider_error": None,
         "retries": retries,
         "attempts": [],
+        "elapsed_seconds": None,
+        "usage": None,
     }
     write_json(current_path, state)
     # The Claude Code panel follows the latest run in any project through this pointer.
@@ -1146,6 +1220,9 @@ def cmd_run(args):
 
     # Start time in milliseconds for session lookup
     run_started_ms = int(time.time() * 1000)
+    run_started_mono = time.monotonic()
+    usage_job = None
+    elapsed = None
 
     attempt = 1
     log_path = run_dir / "opencode.log"
@@ -1236,6 +1313,12 @@ def cmd_run(args):
                 sys.stdout.write(note)
                 sys.stdout.flush()
 
+        # The usage export runs in the background while the check runs; the last attempt wins.
+        elapsed = round(time.monotonic() - run_started_mono, 1)
+        # Opt-in ("usage": true, which `delegate init` writes): the export calls opencode twice more per run.
+        if runner == "opencode" and load_config(root).get("usage") is True:
+            usage_job = start_usage(root, step, run_started_ms)
+
         # After the attempt, update state
         state["ended"] = now_iso()
         state["exit_code"] = exit_code
@@ -1289,6 +1372,14 @@ def cmd_run(args):
         # No retry or check passed
         final_passed = (exit_code == 0 and check_passed and stopped_because is None)
         cancel_path.unlink(missing_ok=True)
+        usage = None
+        if usage_job is not None:
+            usage_job[0].join(10)
+            usage = usage_job[1][0]
+        state["elapsed_seconds"] = elapsed
+        state["usage"] = usage
+        write_json(current_path, state)
+        write_json(run_dir / "usage.json", usage)
         return 0 if final_passed else 1
 
 
@@ -1420,8 +1511,46 @@ def cmd_diff(args):
     return 0
 
 
+def cmd_status_all(root):
+    runs_dir = root / ".delegate" / "runs"
+    steps = {}
+    if runs_dir.is_dir():
+        for folder in sorted(runs_dir.iterdir()):
+            if folder.is_dir():
+                steps.setdefault(folder.name.split("-", 1)[0], []).append(folder)
+    if not steps:
+        print("no runs yet")
+        return 0
+
+    def order(name):
+        return (0, int(name), "") if name.isdigit() else (1, 0, name)
+
+    def read(path):
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+
+    for name in sorted(steps, key=order):
+        folders = steps[name]
+        turns = tokens = 0
+        cost = 0.0
+        for folder in folders:
+            usage = read(folder / "usage.json")
+            if isinstance(usage, dict):
+                turns += usage.get("turns") or 0
+                tokens += usage.get("tokens") or 0
+                cost += usage.get("cost") or 0
+        check = read(folders[-1] / "check.json")
+        last = "no check" if not isinstance(check, dict) else ("PASS" if check.get("passed") else "FAIL")
+        print(f"Step {name}: {len(folders)} runs, last {last}, {turns} turns, {tokens} tokens, ${cost:.2f}")
+    return 0
+
+
 def cmd_status(args):
     root = Path(args.root)
+    if getattr(args, "all", False):
+        return cmd_status_all(root)
     path = root / ".delegate" / "current.json"
     if not path.exists():
         print("no runs yet")
@@ -1435,6 +1564,12 @@ def cmd_status(args):
     print(f"model: {data.get('model')}")
     print(f"started: {data.get('started')}")
     print(f"ended: {data.get('ended')}")
+    if data.get("elapsed_seconds") is not None:
+        print(f"elapsed: {data['elapsed_seconds']}s")
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        print(f"usage: {usage.get('turns', 0)} turns, {usage.get('tokens', 0)} tokens "
+              f"({usage.get('input', 0)} in, {usage.get('output', 0)} out), ${usage.get('cost', 0):.2f}")
     stopped = data.get("stopped_because")
     if stopped:
         print(f"stopped: {stopped}")
@@ -1496,6 +1631,7 @@ def main(argv=None):
 
     status_parser = subparsers.add_parser("status")
     status_parser.add_argument("--json", action="store_true")
+    status_parser.add_argument("--all", action="store_true")
     status_parser.add_argument("--root", default=".")
     status_parser.set_defaults(func=cmd_status)
 

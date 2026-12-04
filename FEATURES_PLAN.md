@@ -119,7 +119,7 @@ Rules that follow from it:
 
 ## v0.5: proof that it saves money
 
-### 11. Telemetry in the panel
+### 11. Telemetry in the panel: DONE in Step 19 (opt-in `"usage": true`; from `opencode export`, not `--format json`)
 - **What:** with `--format json`, record elapsed time, tokens and cost in `current.json`. The panel header shows
   `Step 4 · running · 38s · 14k tok · $0.00`. `delegate status` prints the totals per step.
 
