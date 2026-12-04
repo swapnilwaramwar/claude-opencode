@@ -89,7 +89,7 @@ Rules that follow from it:
 
 ## v0.4: any language, any project
 
-### 6. Tests in any folder (`test_globs`)
+### 6. Tests in any folder (`test_globs`): DONE in Step 14
 - **What:** `"test_globs"` in `config.json`, default `["tests/**", "test/**", "**/__tests__/**",
   "**/*_test.go", "**/*.spec.*", "**/*.test.*", "**/test_*.py"]`. The tests snapshot hashes every match.
   The "outside allowed" check skips them. The mod guard reads the same list.

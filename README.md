@@ -41,7 +41,7 @@ The worker gets only its step's text and the files it may edit, not the whole pl
 
 | Check | What it catches |
 |---|---|
-| Tests unchanged | The sha256 of every file in `tests/` is compared before and after. Editing, adding or deleting a test fails the step. |
+| Tests unchanged | The sha256 of every test file (`test_globs`; default `tests/**`, `test/**`, `**/__tests__/**`, `**/*_test.go`, `**/*.spec.*`, `**/*.test.*`, `**/test_*.py`) is compared before and after. Editing, adding or deleting a test fails the step. |
 | Only allowed files changed | Every changed file must be on the step's `**Files you may edit:**` line. It uses `git ls-files`, and walks the folder when there is no git repository. |
 | Full suite passes | Your test command must exit 0. |
 | Report written | The worker must add `### Step N` under `## Progress log` in `PLAN.md`. |
@@ -184,6 +184,7 @@ enforces: put every file the worker may touch on it, in backticks.
   "idle_seconds": 600,
   "fallback_models": ["opencode/nemotron-3.5-super-vl-free"],
   "retries": 0,
+  "test_globs": ["tests/**", "test/**", "**/__tests__/**", "**/*_test.go", "**/*.spec.*", "**/*.test.*", "**/test_*.py"],
   "big_edit_lines": 60
 }
 ```
@@ -194,6 +195,8 @@ enforces: put every file the worker may touch on it, in backticks.
 - `fallback_models`: models to try, in order, when the provider refuses the current one. `[]` turns fallback off.
   Note: an account-wide limit (opencode's free usage limit) blocks every free model at once.
 - `retries`: how many times a failed check may go back to the worker (see Auto-retry). The `--retries` flag wins.
+- `test_globs`: which files count as tests (protected like `tests/`). `**/` matches any number of folders, `*` and `?` never cross a `/`.
+  The default fits Python, Go and JavaScript layouts; set your own list to override it.
 - `big_edit_lines`: the edit-size guard of the mod.
 
 Environment variables:

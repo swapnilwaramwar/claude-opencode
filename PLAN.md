@@ -486,6 +486,40 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 
 ---
 
+## Step 14: tests in any folder (`test_globs`)
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** the referee only protects `tests/`. In a Go, JavaScript or pytest project the tests live in
+`foo_test.go`, `src/__tests__/`, `a.spec.ts` or `test_x.py` next to the code, so a worker could edit them unseen.
+
+**Change (in `delegate.py`, standard library only):**
+- Constant `DEFAULT_TEST_GLOBS = ["tests/**", "test/**", "**/__tests__/**", "**/*_test.go", "**/*.spec.*",
+  "**/*.test.*", "**/test_*.py"]`. `resolve_test_globs(root)`: `config.json` `"test_globs"` when the key is
+  there, else the default. `delegate init` writes `"test_globs"` (the default) into a new `config.json`.
+- `glob_match(rel, pattern)`: `True` when the whole POSIX path `rel` matches `pattern`, where `**/` matches
+  zero or more folders (so `**/test_*.py` matches `test_x.py` at the root and `a/b/test_x.py`), any other `**`
+  matches anything, `*` matches any run of characters except `/`, `?` matches one character except `/`, and every
+  other character is literal (build a regular expression; compile once per pattern with `functools.lru_cache`).
+- `is_test_path(rel, globs)`: `True` when `glob_match(rel, glob)` for one of the globs. Paths under `.delegate/`
+  are never tests.
+- `snapshot(root)`: `"tests"` holds the SHA-256 of every **existing file** whose path is a test path.
+  - Git mode: list the candidates with **one more** call, `git ls-files -c -o --exclude-standard` (tracked plus
+    untracked, not ignored), and filter them. Keep the existing `ls-files -m -o` call for `"files"`.
+  - Walk mode: filter the paths `walk_files` already found (no second walk).
+  - Skip `__pycache__` folders and `.pyc` files as now.
+- `compute_verdict`: the "outside allowed" check skips test paths (`is_test_path`) instead of only `tests/`.
+- Every other place that treats `tests/` specially in `delegate.py` uses `is_test_path` with the project's
+  globs (for example `delegate revert`, which must never touch a test file).
+- **Speed:** one extra `git ls-files` call per snapshot; no walk in git mode. A snapshot of a git repo with 2,000
+  files stays under 1 s on this machine (the test checks it).
+- `README.md`: `test_globs` in the Settings section (example and one line), and the "Tests unchanged" row of
+  "What the referee checks" names the default globs.
+
+**Done when:** `python3 -m unittest tests.test_globs -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -594,3 +628,11 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 - Not done or unsure: none
 - Reviewer should look at: a missing `before.json` is treated as empty (every path then goes to case 5 and is deleted); a file whose parent path is a file or a symlink is only unlinked, not followed.
 - Review (Claude): written by a Sonnet subagent (free quotas out). Claude fixed two edges: a missing `before.json` made every listed path look new, so revert would have deleted them all (now it refuses, returns 2); a path in `check.json` that resolves outside the project is skipped. Both checked by hand in a scratch repo. Version 0.3.0 (v0.3 is complete); `tests/test_setup.py` and the mod's `plugin.json` follow.
+
+### Step 14: tests in any folder: DONE
+- Changed: `delegate.py`: `DEFAULT_TEST_GLOBS`, `resolve_test_globs`, `compile_glob` (lru_cache), `glob_match`, `is_test_path`; `snapshot` builds `tests` from one extra `git ls-files -c -o --exclude-standard` (git mode) or from the `walk_files` result (walk mode); `compute_verdict` and `cmd_revert` use `is_test_path`; `init` writes `test_globs`.
+- Changed: `README.md`: `test_globs` in Settings (example and one line); "Tests unchanged" row names the default globs.
+- Step tests: 13 passed / 0 failed   Full suite: 129 passed / 0 failed (29.8 s)
+- Not done or unsure: a `test_globs` value in config that is not a list falls back to the default.
+- Reviewer should look at: `compile_glob` (`**/` vs other `**`), and that `snapshot` in git mode counts only existing regular files from `ls-files -c -o`.
+- Review (Claude): written by a Sonnet subagent. Diff matches the spec. On this repo a snapshot takes 19 ms and now also protects `mod/hooks/register.test.tsx`. Mod (Claude): the edit-size guard skips paths matching the project's `test_globs` (same defaults and glob rules, ported to TypeScript), keeping its old folder rule; 2 new mod tests, 13/13. Known, not fixed: `git ls-files` quotes non-ASCII paths (an older limit of the `files` map too). Full suite 129/129 in 30 s: over budget, next chore.

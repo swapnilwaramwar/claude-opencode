@@ -168,3 +168,21 @@ test('a cancelled run gets one toast that says so', async ($, on) => {
   expect(toasts.length).toBe(1)
   expect(toasts[0]).toContain('Step 12: cancelled')
 })
+
+test('test files anywhere (the default test_globs) pass the guard', async ($, on) => {
+  engine(on, {}, DELEGATE_PROJECT)
+  for (const path of [`${ROOT}/pkg/math_test.go`, `${ROOT}/web/button.spec.ts`, `${ROOT}/src/test_util.py`]) {
+    const result = await $.tool.call({ tool: 'Write', file_path: path, content: BIG } as never)
+    expect(denied(result)).toBe(false)
+  }
+  const code = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/src/contest.py`, content: BIG } as never)
+  expect(denied(code)).toBe(true)
+})
+
+test('test_globs from the config are honoured', async ($, on) => {
+  engine(on, { [`${ROOT}/.delegate/config.json`]: JSON.stringify({ test_globs: ['checks/**'] }) }, DELEGATE_PROJECT)
+  const check = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/checks/deep/a.py`, content: BIG } as never)
+  expect(denied(check)).toBe(false)
+  const go = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/pkg/math_test.go`, content: BIG } as never)
+  expect(denied(go)).toBe(true)
+})

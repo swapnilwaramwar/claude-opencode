@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -21,6 +22,8 @@ DEFAULT_TIMEOUT_SECONDS = 1800
 DEFAULT_IDLE_SECONDS = 600
 DEFAULT_FALLBACK_MODELS = ["opencode/nemotron-3.5-super-vl-free"]
 DEFAULT_RETRIES = 0
+DEFAULT_TEST_GLOBS = ["tests/**", "test/**", "**/__tests__/**", "**/*_test.go", "**/*.spec.*",
+                      "**/*.test.*", "**/test_*.py"]
 # opencode only logs these (with --print-logs) and then waits forever, so delegate stops the worker itself.
 PROVIDER_ERRORS = [
     "Free usage limit reached",
@@ -82,6 +85,48 @@ def resolve_test_command(root):
     if command:
         return command
     return list(DEFAULT_TEST_COMMAND)
+
+
+def resolve_test_globs(root):
+    config = load_config(root)
+    if isinstance(config, dict) and "test_globs" in config:
+        value = config["test_globs"]
+        if isinstance(value, list):
+            return [str(item) for item in value]
+    return list(DEFAULT_TEST_GLOBS)
+
+
+@functools.lru_cache(maxsize=None)
+def compile_glob(pattern):
+    parts = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**/", index):
+            parts.append("(?:.*/)?")
+            index += 3
+        elif pattern.startswith("**", index):
+            parts.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append("[^/]*")
+            index += 1
+        elif pattern[index] == "?":
+            parts.append("[^/]")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(parts), re.DOTALL)
+
+
+def glob_match(rel, pattern):
+    return compile_glob(pattern).fullmatch(rel) is not None
+
+
+def is_test_path(rel, globs):
+    if rel == ".delegate" or rel.startswith(".delegate/"):
+        return False
+    return any(glob_match(rel, pattern) for pattern in globs)
 
 
 def resolve_timeout(root, flag):
@@ -246,15 +291,7 @@ def walk_files(root):
 def snapshot(root):
     root = Path(root)
     tests = {}
-    tests_dir = root / "tests"
-    if tests_dir.exists():
-        for path in sorted(tests_dir.rglob("*")):
-            if not path.is_file():
-                continue
-            if "__pycache__" in path.parts or path.suffix == ".pyc":
-                continue
-            rel = path.relative_to(root).as_posix()
-            tests[rel] = sha256_file(path)
+    globs = resolve_test_globs(root)
 
     files = {}
     files_source = "git"
@@ -276,9 +313,30 @@ def snapshot(root):
                 continue
             path = root / rel
             files[rel] = sha256_file(path) if path.is_file() else None
+        try:
+            listing = subprocess.run(
+                ["git", "ls-files", "-c", "-o", "--exclude-standard"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+        except OSError:
+            listing = None
+        if listing is not None and listing.returncode == 0:
+            for rel in sorted(set(line.strip() for line in listing.stdout.splitlines())):
+                if not rel or "__pycache__" in rel.split("/") or rel.endswith(".pyc"):
+                    continue
+                if not is_test_path(rel, globs):
+                    continue
+                path = root / rel
+                if path.is_file():
+                    tests[rel] = sha256_file(path)
     else:
         files_source = "walk"
         files = walk_files(root)
+        for rel, digest in sorted(files.items()):
+            if is_test_path(rel, globs):
+                tests[rel] = digest
 
     headings = []
     plan = root / "PLAN.md"
@@ -431,8 +489,9 @@ def compute_verdict(root, step, old, new):
     if allowed is None:
         outside_allowed = []
     else:
+        globs = resolve_test_globs(root)
         outside_allowed = sorted(
-            p for p in changed_files if p not in allowed and not p.startswith("tests/")
+            p for p in changed_files if p not in allowed and not is_test_path(p, globs)
         )
 
     suite = run_suite(root)
@@ -617,6 +676,7 @@ def cmd_init(args):
                 "idle_seconds": DEFAULT_IDLE_SECONDS,
                 "fallback_models": DEFAULT_FALLBACK_MODELS,
                 "retries": DEFAULT_RETRIES,
+                "test_globs": DEFAULT_TEST_GLOBS,
             },
         )
         created.append(".delegate/config.json")
@@ -1004,10 +1064,11 @@ def cmd_revert(args):
         return 2
     old_files = old.get("files", {})
     root_resolved = root.resolve()
+    test_globs = resolve_test_globs(root)
 
     restored = deleted = skipped = 0
     for rel in sorted(check.get("changed_files", [])):
-        if rel == "PLAN.md" or rel.startswith("tests/") or rel == ".delegate" or rel.startswith(".delegate/"):
+        if rel == "PLAN.md" or is_test_path(rel, test_globs) or rel == ".delegate" or rel.startswith(".delegate/"):
             continue
         target = root / rel
         if not target.resolve().is_relative_to(root_resolved):

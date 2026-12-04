@@ -158,7 +158,8 @@ async function guard($: EngineInterface, filePath: string, text: string) {
   if (/(^|\/)(tests?|__tests__|spec)\//.test(inside) || inside.startsWith('.delegate/')) return null
   const uses = await $.fs.stat(`${root}/.delegate`).catch(() => null)
   if (!uses || uses.kind !== 'dir') return null
-  const limit = await editLimit($, root)
+  const { limit, testGlobs } = await projectConfig($, root)
+  if (testGlobs.some(glob => globToRegExp(glob).test(inside))) return null
   const lineCount = text.split('\n').length
   if (lineCount <= limit) return null
   return `delegate: this project uses the delegate workflow and this edit writes ${lineCount} lines of code. ` +
@@ -167,14 +168,35 @@ async function guard($: EngineInterface, filePath: string, text: string) {
     '(or raise "big_edit_lines" in .delegate/config.json).'
 }
 
-async function editLimit($: EngineInterface, root: string): Promise<number> {
+// The same defaults and glob rules as delegate.py: `**/` is zero or more folders, `*` and `?` never cross `/`.
+const DEFAULT_TEST_GLOBS = ['tests/**', 'test/**', '**/__tests__/**', '**/*_test.go', '**/*.spec.*',
+  '**/*.test.*', '**/test_*.py']
+
+function globToRegExp(glob: string): RegExp {
+  let source = ''
+  for (let index = 0; index < glob.length;) {
+    if (glob.startsWith('**/', index)) { source += '(?:.*/)?'; index += 3 }
+    else if (glob.startsWith('**', index)) { source += '.*'; index += 2 }
+    else if (glob[index] === '*') { source += '[^/]*'; index += 1 }
+    else if (glob[index] === '?') { source += '[^/]'; index += 1 }
+    else { source += glob[index].replace(/[.+^${}()|[\]\\]/g, '\\$&'); index += 1 }
+  }
+  return new RegExp(`^${source}$`, 's')
+}
+
+async function projectConfig($: EngineInterface, root: string): Promise<{ limit: number, testGlobs: string[] }> {
   const text = await $.fs.read(`${root}/.delegate/config.json`).catch(() => null)
-  if (!text) return BIG_EDIT_LINES
+  let config: { big_edit_lines?: unknown, test_globs?: unknown } = {}
   try {
-    const value = JSON.parse(text).big_edit_lines
-    return typeof value === 'number' && value > 0 ? value : BIG_EDIT_LINES
+    config = text ? JSON.parse(text) : {}
   } catch {
-    return BIG_EDIT_LINES
+    config = {}
+  }
+  const value = config.big_edit_lines
+  const globs = config.test_globs
+  return {
+    limit: typeof value === 'number' && value > 0 ? value : BIG_EDIT_LINES,
+    testGlobs: Array.isArray(globs) ? globs.filter((g): g is string => typeof g === 'string') : DEFAULT_TEST_GLOBS,
   }
 }
 
