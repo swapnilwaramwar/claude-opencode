@@ -101,7 +101,7 @@ Every command takes `--root DIR` (default: the current folder).
 | Command | What it does |
 |---|---|
 | `delegate init [--no-global]` | Creates `AGENTS.md`, `PLAN.md`, `.delegate/config.json`, a `.delegate/` line in `.gitignore`, and opencode's global rules (`$XDG_CONFIG_HOME/opencode/AGENTS.md` or `~/.config/opencode/AGENTS.md`). Only where missing. `--no-global` skips the global rules. |
-| `delegate run N [--model M] [--no-check] [--timeout S] [--idle S] [--no-fallback]` | Snapshots the project, runs opencode on Step N, streams the log, then checks. On a provider error it moves to the next fallback model; `--no-fallback` turns that off. Returns 0 only when the worker exits 0, the watchdog did not stop it, and the check passes. Refuses (returns 2) when `PLAN.md` has no `## Step N:` or another run is going. |
+| `delegate run N [--model M] [--no-check] [--timeout S] [--idle S] [--no-fallback] [--retries N]` | Snapshots the project, runs opencode on Step N, streams the log, then checks. On a provider error it moves to the next fallback model; `--no-fallback` turns that off. With `--retries N`, a check that failed only on the suite or the report goes back to the worker up to N times. Returns 0 only when the worker exits 0, the watchdog did not stop it, and the check passes. Refuses (returns 2) when `PLAN.md` has no `## Step N:` or another run is going. |
 | `delegate check N` | Checks the latest run of Step N again. First line: `Step N check: PASS` or `FAIL`. Returns 0 on PASS, 1 on FAIL, 2 when there is no run. |
 | `delegate diff N` | Prints the `diff.patch` of the latest run of Step N. |
 | `delegate status [--json]` | Shows the latest run: step, status, model, times, why it stopped, check result. |
@@ -179,6 +179,7 @@ enforces: put every file the worker may touch on it, in backticks.
   "timeout_seconds": 1800,
   "idle_seconds": 600,
   "fallback_models": ["opencode/nemotron-3.5-super-vl-free"],
+  "retries": 0,
   "big_edit_lines": 60
 }
 ```
@@ -188,6 +189,7 @@ enforces: put every file the worker may touch on it, in backticks.
 - `timeout_seconds` and `idle_seconds`: the watchdog limits. The `--timeout` and `--idle` flags win.
 - `fallback_models`: models to try, in order, when the provider refuses the current one. `[]` turns fallback off.
   Note: an account-wide limit (opencode's free usage limit) blocks every free model at once.
+- `retries`: how many times a failed check may go back to the worker (see Auto-retry). The `--retries` flag wins.
 - `big_edit_lines`: the edit-size guard of the mod.
 
 Environment variables:
@@ -199,6 +201,16 @@ Environment variables:
 
 `delegate run` starts opencode with `PWD` set to the project root, with no input (stdin), and in its own process
 group, so the watchdog can stop it and every process it started.
+
+## Auto-retry
+
+With `retries` above 0, a failed check goes back to the worker, in the same opencode session, but only when the
+suite failed or the report is missing, and nothing else. The retry prompt holds the failed checks and the last 40
+lines of the test output, not the plan. A changed test, a file outside the step's list, a removed heading, a
+watchdog stop or a provider error never retries: those are for Claude to review. Each retry k gets its own
+`runs/<run_id>/attempt-<k>/` folder (`opencode.log`, `before.json`, `before/`, `check.json`), and `current.json`
+lists every attempt. The run's own `check.json` and `diff.patch` always cover the whole run. A passing run pays
+nothing for this.
 
 ## The `.delegate/` folder
 
@@ -255,7 +267,7 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.2.1. The next features (automatic retries, model fallback, `delegate cancel` and `delegate revert`, other
+This is v0.2.1 plus auto-retry (v0.3 work in progress). The next features (scoped handoff, `delegate cancel` and `delegate revert`, other
 languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
 under one rule: nothing may slow down the normal path.
 

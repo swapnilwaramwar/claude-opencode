@@ -336,6 +336,65 @@ error only to its debug log, prints nothing else and never exits. The watchdog t
 
 ---
 
+## Step 10: bounded auto-retry on mechanical failures (`--retries N`)
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** when a check fails only because one test fails or the report is missing, Claude spends a whole turn
+to say so. The worker can fix that itself if it gets the failing lines back, in the same opencode session.
+
+**Change (in `delegate.py`, standard library only):**
+- Constant `DEFAULT_RETRIES = 0`. `delegate run --retries N` (int). The number comes from the flag, else
+  `config.json` `"retries"`, else `DEFAULT_RETRIES` (function `resolve_retries(root, flag)`, like
+  `resolve_idle`). `delegate init` also writes `"retries": 0` into a new `config.json`.
+- `run_suite` also returns `"tail"`: the last 40 lines of the test command's combined output, joined with `\n`
+  (`""` when the command timed out).
+- New function `failed_checks(verdict)`: the names of the failed checks, in this order: `"tests_unchanged"`
+  (tests changed, added or removed), `"outside_allowed"`, `"suite"`, `"report"` (report not found),
+  `"headings"` (headings removed). An empty list means the check passed.
+- **When to retry:** after the check of an attempt (never with `--no-check`), retry when **all** hold: fewer
+  than N retries used; the attempt was not stopped (`stopped_because` is `None`); `failed_checks` is not empty
+  and holds **only** `"suite"` and/or `"report"`. A changed test, a file outside the list or a removed heading
+  never retries: that is Claude's to review.
+- **The session:** new function `find_session(root, step, since_ms)`. It runs
+  `[find_opencode(), "session", "list", "--format", "json", "-n", "20"]` (cwd `root`, env `PWD` = the resolved
+  root, like `run_worker`; output captured, not logged; timeout 30 s), parses the JSON list and returns the
+  `"id"` of the entry with the largest `"created"` among those whose `"directory"` equals `str(root.resolve())`,
+  whose `"title"` is `"Step <step>"` and whose `"created"` (milliseconds) is at least `since_ms - 1000`.
+  It returns `None` on any error or when nothing matches. `since_ms` is the time the run started, in
+  milliseconds. It is called only when a retry starts, so a passing run never pays for it. Never use `--continue`.
+- **The retry command:** `[find_opencode(), "run", "-m", <the model the last attempt used>, "--title",
+  "Step <step>", "--session", <id>, <retry prompt>, "--print-logs", "--log-level", "ERROR"]`. Without a session
+  id, leave out `"--session", <id>` (a fresh session). A retry never switches model; a provider error during a
+  retry stops the run as now (`provider_error`).
+- **The retry prompt** (module constant `RETRY_PROMPT`, filled with `str.format`):
+  `"The check of Step {step} failed. Fix only what is listed below, make sure your report for Step {step} is in
+  the Progress log of PLAN.md, and stop. Never edit tests/ or files outside the step's list. You run unattended:
+  never ask a question or wait for an answer.\n\nFailed checks:\n{failures}\n\nLast 40 lines of the test output:\n{tail}"`.
+  `{failures}` has one line per failed check: `- suite: <suite summary>` and/or
+  `- report: no "### Step <step>" report in the Progress log of PLAN.md`. `{tail}` is the suite's `"tail"`.
+- **Folders:** attempt 1 uses the run folder exactly as now. Attempt k (k = 2, 3, ...) gets
+  `runs/<run_id>/attempt-<k>/` with its own `opencode.log`, `before.json` and `before/` (a `snapshot` and
+  `copy_before_files` taken when that attempt starts) and `check.json` (a copy of the run's `check.json` after
+  that attempt's check). The check itself still compares against the run's **first** `before.json`, so
+  `runs/<run_id>/check.json` and `diff.patch` always describe the whole run.
+- **`current.json`:** `"retries"`: N; `"attempts"`: a list with one entry per checked attempt,
+  `{"attempt": k, "log": <log path relative to root>, "passed": <bool>, "failed": <failed_checks>}`
+  (`[]` before the first check and on a `--no-check` run). When a retry starts: `"log"` points at the new
+  attempt's log (so the panel follows it) and `"status"` is `"running"` again. Write and print the line
+  `--- delegate: check failed (<failed names joined by ", ">); retry <r> of <N> ---` at the top of the new
+  attempt's log (r = 1, 2, ...).
+- The final status and the exit code come from the last attempt, as now (`0` only when its check passed).
+- `delegate status` prints `attempts: <count>` when more than one attempt ran.
+- **Speed:** zero on a passing run: no `session list`, no extra snapshot, no extra suite run.
+- `README.md`: add `retries` to the Settings section (example and one line), `--retries N` to the `run` row of
+  the Commands table, and one paragraph "Auto-retry" (when it retries, when it never does, the `attempt-<k>/`
+  folders).
+
+**Done when:** `python3 -m unittest tests.test_retry -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -414,3 +473,10 @@ error only to its debug log, prints nothing else and never exits. The watchdog t
 - Follow-up 2 (Claude): benchmark of free OpenRouter models on one small step (function + script, 2 tests), same time, no fallback: nemotron-3.5-super-vl 17 s PASS, nemotron-3.5-lightning 22 s PASS, ernie-5.5-flash-preview 26 s PASS, gemma-4-31b-it and gemma-4-26b-a4b-it failed after 72 s ("temporarily rate-limited upstream"). Added `rate-limited` to `PROVIDER_ERRORS` (it did not match `rate limit`) with a test. Suite 74/74 (~20 s, at the budget).
 - Names (Claude): the repo, the README, the plan and the marketplace are all `claude-opencode` now; the mod installs as `delegate@claude-opencode`. Earlier entries in this log keep the names that were true when they were written.
 
+
+### Step 10: bounded auto-retry on mechanical failures: DONE (finished by Claude)
+- opencode (OpenRouter Nemotron Ultra) wrote most of `delegate.py` (`DEFAULT_RETRIES`, `RETRY_PROMPT`, `resolve_retries`, `find_session`, `failed_checks`, the suite `tail`, the attempt loop), then OpenRouter refused with `Rate limit exceeded: free-models-per-day` before the README and the report. It had changed files, so no fallback (as designed). Check at that point: 11/19 step tests.
+- Claude fixed four bugs in the loop: `current.json` was not written after an attempt was recorded (so `attempts` stayed `[]` on disk); a retry walked the whole fallback chain and added to `models_tried` again (a retry now stays on its model); `log` moved to the new attempt only after it ended (the panel now follows it from the start); attempt 1 took a second snapshot (a passing run paid for it). Also: `attempts:` line in `delegate status`, `find_session` survives JSON that is not a list of objects, README (Settings, Commands, "Auto-retry").
+- Design note: the session id comes from `opencode session list --format json` (newest session of this folder, title "Step N", created since the run started), not from `--format json` events, so the log the panel shows stays plain text.
+- Step tests: 19 passed / 0 failed   Full suite: 93 passed / 0 failed (22.6 s: over the 20 s budget, which was already at ~20 s before this step).
+- Not done or unsure: no real opencode run of a retry yet (the OpenRouter free quota is out for today). Follow-up: bring the suite back under 20 s.

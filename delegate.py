@@ -20,6 +20,7 @@ DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]
 DEFAULT_TIMEOUT_SECONDS = 1800
 DEFAULT_IDLE_SECONDS = 600
 DEFAULT_FALLBACK_MODELS = ["opencode/nemotron-3.5-super-vl-free"]
+DEFAULT_RETRIES = 0
 # opencode only logs these (with --print-logs) and then waits forever, so delegate stops the worker itself.
 PROVIDER_ERRORS = [
     "Free usage limit reached",
@@ -33,6 +34,13 @@ PROVIDER_ERRORS = [
 PROMPT = (
     "Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log "
     "and stop. You run unattended: never ask a question or wait for an answer."
+)
+RETRY_PROMPT = (
+    "The check of Step {step} failed. Fix only what is listed below, make sure your report for Step {step} is in "
+    "the Progress log of PLAN.md, and stop. Never edit tests/ or files outside the step's list. You run unattended: "
+    "never ask a question or wait for an answer.\n\n"
+    "Failed checks:\n{failures}\n\n"
+    "Last 40 lines of the test output:\n{tail}"
 )
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -96,6 +104,68 @@ def resolve_fallbacks(root):
     if "fallback_models" in config:
         return list(config["fallback_models"] or [])
     return list(DEFAULT_FALLBACK_MODELS)
+
+
+def resolve_retries(root, flag):
+    if flag is not None:
+        return int(flag)
+    value = load_config(root).get("retries")
+    if value is not None:
+        return int(value)
+    return DEFAULT_RETRIES
+
+
+def find_session(root, step, since_ms):
+    """Find the opencode session for this step, created at or after since_ms - 1000ms."""
+    opencode = find_opencode()
+    try:
+        result = subprocess.run(
+            [opencode, "session", "list", "--format", "json", "-n", "20"],
+            cwd=root,
+            env={**os.environ, "PWD": str(Path(root).resolve())},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        sessions = json.loads(result.stdout)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(sessions, list):
+        return None
+    root_resolved = str(Path(root).resolve())
+    candidates = []
+    for s in sessions:
+        if not isinstance(s, dict) or not isinstance(s.get("created"), (int, float)):
+            continue
+        if (s.get("directory") == root_resolved and
+                s.get("title") == f"Step {step}" and
+                s["created"] >= since_ms - 1000):
+            candidates.append(s)
+    if not candidates:
+        return None
+    # Pick the newest by created timestamp
+    return max(candidates, key=lambda s: s.get("created", 0)).get("id")
+
+
+def failed_checks(verdict):
+    """Return the names of failed checks in the specified order."""
+    failed = []
+    if not verdict.get("tests_unchanged", True):
+        failed.append("tests_unchanged")
+    if verdict.get("outside_allowed"):
+        failed.append("outside_allowed")
+    if not verdict.get("suite", {}).get("passed", True):
+        failed.append("suite")
+    if not verdict.get("report_found", True):
+        failed.append("report")
+    if verdict.get("headings_removed"):
+        failed.append("headings")
+    return failed
 
 
 def find_provider_error(line):
@@ -297,7 +367,10 @@ def run_suite(root):
             summary = text
     if summary is None:
         summary = f"exit code {code}"
-    return {"passed": passed, "ran": ran, "summary": summary}
+    # Last 40 lines of output (empty on timeout)
+    lines = output.splitlines()
+    tail = "\n".join(lines[-40:]) if lines else ""
+    return {"passed": passed, "ran": ran, "summary": summary, "tail": tail}
 
 
 def compute_verdict(root, step, old, new):
@@ -511,6 +584,7 @@ def cmd_init(args):
                 "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
                 "idle_seconds": DEFAULT_IDLE_SECONDS,
                 "fallback_models": DEFAULT_FALLBACK_MODELS,
+                "retries": DEFAULT_RETRIES,
             },
         )
         created.append(".delegate/config.json")
@@ -639,6 +713,7 @@ def cmd_run(args):
     model = resolve_model(root, args.model)
     timeout = resolve_timeout(root, args.timeout)
     idle = resolve_idle(root, args.idle)
+    retries = resolve_retries(root, args.retries)
     run_id, run_dir = new_run_dir(root, step)
 
     before = snapshot(root)
@@ -660,6 +735,8 @@ def cmd_run(args):
         "stopped_because": None,
         "models_tried": [],
         "provider_error": None,
+        "retries": retries,
+        "attempts": [],
     }
     write_json(current_path, state)
     # The Claude Code panel follows the latest run in any project through this pointer.
@@ -671,49 +748,136 @@ def cmd_run(args):
     models = [model] + [name for name in fallbacks if name != model]
     stopped_status = {"provider_error": "provider_error", "idle": "timed_out", "timeout": "timed_out"}
 
+    # Start time in milliseconds for session lookup
+    run_started_ms = int(time.time() * 1000)
+
+    attempt = 1
     log_path = run_dir / "opencode.log"
-    with open(log_path, "w", encoding="utf-8") as log_handle:
-        for index, current_model in enumerate(models):
-            state["model"] = current_model
-            state["models_tried"].append(current_model)
-            write_json(current_path, state)
-            command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}",
-                       PROMPT.format(step=step), "--print-logs", "--log-level", "ERROR"]
-            exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle)
-            state["provider_error"] = provider_error
-            if stopped_because != "provider_error" or index + 1 >= len(models):
-                break
-            # Switch only when the failed worker left no trace: a half-done edit is Claude's to review.
-            now = snapshot(root)
-            if now["files"] != before["files"] or now["tests"] != before["tests"]:
-                break
-            note = f"--- delegate: {current_model} failed ({provider_error}); switching to {models[index + 1]} ---\n"
-            log_handle.write(note)
-            log_handle.flush()
-            sys.stdout.write(note)
-            sys.stdout.flush()
+    while True:
+        attempt_dir = run_dir if attempt == 1 else run_dir / f"attempt-{attempt}"
+        if attempt > 1:
+            # Attempt 1 reuses the run's snapshot: a passing run never pays for a second one.
+            attempt_dir.mkdir(parents=True, exist_ok=True)
+            attempt_before = snapshot(root)
+            write_json(attempt_dir / "before.json", attempt_before)
+            copy_before_files(root, attempt_dir, attempt_before)
 
-    state["ended"] = now_iso()
-    state["exit_code"] = exit_code
-    state["stopped_because"] = stopped_because
-    if stopped_because is not None:
-        state["status"] = stopped_status[stopped_because]
-    else:
-        state["status"] = "finished" if exit_code == 0 else "failed"
-    write_json(current_path, state)
+        attempt_log = attempt_dir / "opencode.log"
+        # The panel follows state["log"], so point it at this attempt before the worker starts.
+        state["log"] = attempt_log.relative_to(root).as_posix()
+        write_json(current_path, state)
+        with open(attempt_log, "w", encoding="utf-8") as log_handle:
+            # For retries > 1, write the retry header
+            if attempt > 1:
+                failed_names = state["attempts"][-1]["failed"]
+                note = f"--- delegate: check failed ({', '.join(failed_names)}); retry {attempt - 1} of {retries} ---\n"
+                log_handle.write(note)
+                log_handle.flush()
+                sys.stdout.write(note)
+                sys.stdout.flush()
 
-    passed = True
-    if not args.no_check:
-        _, verdict, _ = perform_check(root, step)
-        state["check"] = verdict
+            # Determine the prompt to use
+            if attempt == 1:
+                prompt = PROMPT.format(step=step)
+            else:
+                # Build retry prompt
+                prev_failed = state["attempts"][-1]["failed"]
+                failures_lines = []
+                for name in prev_failed:
+                    if name == "suite":
+                        suite_summary = state["check"]["suite"]["summary"]
+                        failures_lines.append(f"- suite: {suite_summary}")
+                    elif name == "report":
+                        failures_lines.append(f'- report: no "### Step {step}" report in the Progress log of PLAN.md')
+                failures_text = "\n".join(failures_lines)
+                tail = state["check"]["suite"].get("tail", "")
+                prompt = RETRY_PROMPT.format(step=step, failures=failures_text, tail=tail)
+
+            # Find session for retry (only for attempts > 1)
+            session_id = None
+            if attempt > 1:
+                session_id = find_session(root, step, run_started_ms)
+
+            # Attempt 1 walks the fallback chain; a retry stays on the model that did the work.
+            for index, current_model in enumerate(models if attempt == 1 else [state["model"]]):
+                state["model"] = current_model
+                if attempt == 1:
+                    state["models_tried"].append(current_model)
+                write_json(current_path, state)
+
+                command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}"]
+                if session_id:
+                    command.extend(["--session", session_id])
+                command.extend([prompt, "--print-logs", "--log-level", "ERROR"])
+
+                exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle)
+                state["provider_error"] = provider_error
+
+                if stopped_because != "provider_error" or attempt > 1 or index + 1 >= len(models):
+                    break
+                # Switch only when the failed worker left no trace
+                now = snapshot(root)
+                if now["files"] != before["files"] or now["tests"] != before["tests"]:
+                    break
+                note = f"--- delegate: {current_model} failed ({provider_error}); switching to {models[index + 1]} ---\n"
+                log_handle.write(note)
+                log_handle.flush()
+                sys.stdout.write(note)
+                sys.stdout.flush()
+
+        # After the attempt, update state
+        state["ended"] = now_iso()
+        state["exit_code"] = exit_code
+        state["stopped_because"] = stopped_because
         if stopped_because is not None:
             state["status"] = stopped_status[stopped_because]
-        elif exit_code == 0:
-            state["status"] = "checked"
-        write_json(current_path, state)
-        passed = bool(verdict and verdict["passed"])
+        else:
+            state["status"] = "finished" if exit_code == 0 else "failed"
 
-    return 0 if exit_code == 0 and passed and stopped_because is None else 1
+        write_json(current_path, state)
+
+        # Run check unless --no-check
+        check_passed = True
+        verdict = None
+        if not args.no_check:
+            _, verdict, _ = perform_check(root, step)
+            state["check"] = verdict
+            # Copy check.json to attempt dir
+            if attempt > 1:
+                shutil.copy2(run_dir / "check.json", attempt_dir / "check.json")
+
+            if stopped_because is not None:
+                state["status"] = stopped_status[stopped_because]
+            elif exit_code == 0:
+                state["status"] = "checked"
+            write_json(current_path, state)
+
+            check_passed = bool(verdict and verdict["passed"])
+            failed = failed_checks(verdict)
+            state["attempts"].append({
+                "attempt": attempt,
+                "log": state["log"],
+                "passed": check_passed,
+                "failed": failed,
+            })
+            write_json(current_path, state)
+
+            # Decide whether to retry
+            should_retry = (
+                attempt <= retries
+                and stopped_because is None
+                and failed
+                and all(f in ("suite", "report") for f in failed)
+            )
+            if should_retry:
+                attempt += 1
+                state["status"] = "running"
+                write_json(current_path, state)
+                continue
+
+        # No retry or check passed
+        final_passed = (exit_code == 0 and check_passed and stopped_because is None)
+        return 0 if final_passed else 1
 
 
 def cmd_check(args):
@@ -758,6 +922,9 @@ def cmd_status(args):
         print(f"models tried: {', '.join(tried)}")
     if data.get("provider_error"):
         print(f"provider error: {data['provider_error']}")
+    attempts = data.get("attempts") or []
+    if len(attempts) > 1:
+        print(f"attempts: {len(attempts)}")
     check = data.get("check")
     if check is not None:
         print(f"check: {'PASS' if check.get('passed') else 'FAIL'}")
@@ -779,6 +946,7 @@ def main(argv=None):
     run_parser.add_argument("--model")
     run_parser.add_argument("--timeout", type=float)
     run_parser.add_argument("--idle", type=float)
+    run_parser.add_argument("--retries", type=int)
     run_parser.add_argument("--no-fallback", action="store_true")
     run_parser.add_argument("--no-check", action="store_true")
     run_parser.add_argument("--root", default=".")

@@ -44,7 +44,7 @@ Rules that follow from it:
 - **Tests:** a fake worker that writes the quota error to stderr and then sleeps: the run stops within 2 seconds
   with `provider_error`; a fake that writes a harmless warning to stderr keeps running.
 
-### 1. Bounded auto-retry on mechanical failures (`--retries N`)
+### 1. Bounded auto-retry on mechanical failures (`--retries N`): DONE in Step 10 (session found with `opencode session list`, not `--format json`)
 - **Why:** the most expensive moment is when Claude spends a turn to say "you forgot the report" or
   "one test failed with KeyError". The cheap model can fix that itself.
 - **What:** after a check fails, retry **only** when the anti-cheat checks passed (`tests_unchanged` and no
