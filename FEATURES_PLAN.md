@@ -138,4 +138,6 @@ Rules that follow from it:
 - A demo GIF of a full run (panel, toast, `delegate diff`) at the top of the README.
 - A square icon for the mod: DONE as `mod/.claude-plugin/icon.svg` (the validator accepts SVG).
 - `CONTRIBUTING.md`: DONE.
-- Type-check the mod with `tsc -p mod` in CI (`tsc` is not installed locally yet).
+- Type-check the mod in CI: DONE another way. The `mod` CI job runs `claude plugin validate mod` (it type-checks;
+  the job fails on any `TS` error, which validate reports as a warning) and `claude plugin test mod`. `tsc -p mod`
+  itself cannot run in CI: the mod's tsconfig extends types Claude Code writes when it loads the mod.

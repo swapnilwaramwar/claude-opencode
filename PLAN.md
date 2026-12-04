@@ -869,6 +869,6 @@ worker took, so a change like Step 11 cannot be measured.
 ### Release (Claude): v0.5.0
 - v0.3, v0.4 and v0.5 of FEATURES_PLAN.md are done (Steps 10-19 plus the mod work). Version 0.5.0 in `delegate.py`, the mod's `plugin.json` and `tests/test_setup.py`.
 - Chores: `CONTRIBUTING.md` (written by a Sonnet subagent, checked by Claude), the mod icon (`mod/.claude-plugin/icon.svg`), the CI matrix was already there. CI note: every cancelled macOS job so far was "The job was not acquired by Runner", a GitHub capacity limit; every job that ran passed.
-- Not done: the demo GIF (needs a real recorded run, and the free quotas are out today); `tsc -p mod` in CI (the mod's tsconfig extends types the engine writes at load time, which CI does not have; `claude plugin validate mod` type-checks locally and is clean); measuring turns and time before and after Step 11 on real runs (now possible with `"usage": true`).
+- Not done: the demo GIF (needs a real recorded run, and the free quotas are out today); measuring turns and time before and after Step 11 on real runs (now possible with `"usage": true`).
 - Mod (Claude, after the release): the guard counts the code lines written directly to each project file in this session; past `big_edit_total_lines` (default 3 x `big_edit_lines`) the next edit is sent back. The count starts again when a new delegated run starts, and `/delegate pause` turns it off. Mod tests 20/20.
-
+- CI (Claude, after the release): a `mod` job installs Claude Code from npm and runs `claude plugin validate mod` (failing on any `TS` error) and `claude plugin test mod`; neither needs a login (checked locally with an empty home folder). First run: all 9 jobs green.
