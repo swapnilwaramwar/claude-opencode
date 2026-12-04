@@ -583,6 +583,36 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 
 ---
 
+## Step 17: a pluggable worker (`runner`)
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** free tiers move between opencode, Codex and Gemini. The referee never trusted the worker, so it can
+drive any command-line agent; only the command that starts the worker is opencode-specific.
+
+**Change (in `delegate.py`, standard library only):**
+- `config.json` `"runner"`: absent or `"opencode"` = today's behaviour, unchanged. Otherwise a preset name or an
+  argv template (a list of strings). Module constant `RUNNER_PRESETS` (each verified with the tool's `--help`):
+  - `"codex"`: `["codex", "exec", "-m", "{model}", "--sandbox", "workspace-write", "{prompt}"]`
+  - `"gemini"`: `["gemini", "-m", "{model}", "--approval-mode", "auto_edit", "-p", "{prompt}"]`
+- `resolve_runner(root)`: returns `"opencode"`, or the template list (a preset name becomes its list). An unknown
+  name, a value that is neither a string nor a list of strings, or a template without the text `{prompt}` in any
+  element raises `ValueError` with a clear message. `cmd_run` catches it before anything starts, prints
+  `Bad "runner" in .delegate/config.json: <message>` and returns 2.
+- A template command is built by replacing, in every element, `{model}` with the model, `{title}` with
+  `Step <step>` and `{prompt}` with the prompt (`str.replace`, never `str.format`: a prompt may hold braces).
+  For a template runner: no `--file`, no `--print-logs`, no `--session` and no `find_session` call (those are
+  opencode features); a retry starts the template again with the retry prompt. Fallback models, the watchdog,
+  provider-error detection, retries, cancel and the check all work as now.
+- `current.json` gets `"runner"`: `"opencode"`, the preset name, or `"custom"`.
+- **Speed:** nothing changes on the opencode path.
+- `README.md`: a short "Other workers" section: the two presets, a custom template example, what the referee
+  still checks, and that `codex` and `gemini` must be installed and signed in by the user.
+
+**Done when:** `python3 -m unittest tests.test_runner_presets -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -717,3 +747,11 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 - Not done or unsure: none
 - Reviewer should look at: the Go package regex (`^(ok|FAIL)\s+\S`) and that `ran` for pytest counts only passed, failed and error words (not skipped).
 - Review (Claude): written by a Sonnet subagent. Claude found and fixed one bug: the Go package regex used `\s+`, which crosses a newline, so a bare `FAIL` line ate the next `ok` line (`0 ok, 2 FAIL` instead of `1 ok, 1 FAIL`); now `[ \t]+`, with a regression test. Detection checked on a real pytest project folder. Not verified against live runner output: pytest, Go and cargo are not installed here, and jest/vitest would need a download; the fixtures follow each runner's documented output.
+
+### Step 17: a pluggable worker: DONE
+- Changed: `delegate.py`: `RUNNER_PRESETS`, `resolve_runner`, `cmd_run` builds a template command (`str.replace`, no `--file`/`--print-logs`/`--session`/`find_session`), `"runner"` in `current.json`, bad runner returns 2 before anything starts.
+- Changed: `README.md`: new "Other workers" section.
+- Step tests: 8 passed / 0 failed   Full suite: 158 passed / 0 failed
+- Not done or unsure: `codex` and `gemini` presets were not run for real (tests use fakes). Provider-error detection still reads opencode-style log lines only.
+- Reviewer should look at: the runner name logic in `cmd_run` (preset name vs `custom`) and that the opencode argv branch is unchanged.
+- Review (Claude): written by a Sonnet subagent. Diff matches the spec; the opencode command is unchanged, and `{prompt}` is replaced last, so braces in a prompt are safe. Presets checked against `codex exec --help` (`-m`, `--sandbox workspace-write`) and `gemini --help` (`-m`, `--approval-mode auto_edit`, `-p`); the real programs were not started (it would spend the user's quota). README: say that `model` and `fallback_models` must be names the chosen worker knows. Provider-error detection still reads opencode's log format only; the `Error: ` prefix rule may catch other tools.

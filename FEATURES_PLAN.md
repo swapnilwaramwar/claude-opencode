@@ -104,7 +104,7 @@ Rules that follow from it:
   `package.json` with a test script, `go.mod`, `Cargo.toml`, else unittest). The suite line understands
   pytest, jest/vitest, `go test` and `cargo test` counts. The exit code stays the source of truth.
 
-### 9. Pluggable worker (`runner`)
+### 9. Pluggable worker (`runner`): DONE in Step 17 (presets: codex, gemini)
 - **Why:** people rotate between opencode, `codex exec`, `gemini` and `aider` as free tiers change.
 - **What:** `"runner"` in `config.json`: a preset name (`opencode`, the default, needs no setting) or an argv
   template with `{model}`, `{title}` and `{prompt}`. The checks do not change: they never trusted the worker.

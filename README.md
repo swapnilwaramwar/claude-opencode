@@ -221,6 +221,34 @@ watchdog stop or a provider error never retries: those are for Claude to review.
 lists every attempt. The run's own `check.json` and `diff.patch` always cover the whole run. A passing run pays
 nothing for this.
 
+## Other workers
+
+The referee does not trust the worker, so any command-line agent can be the worker. Set `"runner"` in
+`.delegate/config.json`. Without it, or with `"opencode"`, nothing changes.
+
+| `runner` | Command that starts the worker |
+|---|---|
+| `"codex"` | `codex exec -m {model} --sandbox workspace-write {prompt}` |
+| `"gemini"` | `gemini -m {model} --approval-mode auto_edit -p {prompt}` |
+
+`codex` and `gemini` must be installed and signed in by you. `delegate` never does that for you.
+Also set `"model"` (and `"fallback_models"`, or `[]`) to model names that worker knows: the defaults are opencode
+model names. With `gemini`, the `auto_edit` mode lets it edit files but not run commands; the referee still runs
+your suite after it.
+
+A custom worker is a list of strings. `{model}`, `{title}` (`Step 3`) and `{prompt}` are replaced in every
+element, and `{prompt}` must appear at least once:
+
+```json
+{"runner": ["my-agent", "run", "--model={model}", "--name", "{title}", "{prompt}"]}
+```
+
+A custom or preset worker gets no `--file`, no `--print-logs` and no `--session` (those are opencode features),
+and a retry starts the command again with the retry prompt. The referee still checks everything: the files the
+step may edit, the tests, the suite and the report. The watchdog, the fallback models, retries and `cancel` work
+as before. `current.json` records the runner as `opencode`, the preset name or `custom`. A bad `runner` makes
+`delegate run` print `Bad "runner" in .delegate/config.json: ...` and exit 2 before anything starts.
+
 ## The `.delegate/` folder
 
 ```

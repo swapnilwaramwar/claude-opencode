@@ -163,6 +163,29 @@ def resolve_fallbacks(root):
     return list(DEFAULT_FALLBACK_MODELS)
 
 
+RUNNER_PRESETS = {
+    "codex": ["codex", "exec", "-m", "{model}", "--sandbox", "workspace-write", "{prompt}"],
+    "gemini": ["gemini", "-m", "{model}", "--approval-mode", "auto_edit", "-p", "{prompt}"],
+}
+
+
+def resolve_runner(root):
+    """Return "opencode" or an argv template (a list of strings). Raise ValueError for a bad setting."""
+    value = load_config(root).get("runner")
+    if value is None or value == "opencode":
+        return "opencode"
+    if isinstance(value, str):
+        if value not in RUNNER_PRESETS:
+            names = ", ".join(["opencode"] + sorted(RUNNER_PRESETS))
+            raise ValueError(f'unknown runner "{value}" (known: {names})')
+        return list(RUNNER_PRESETS[value])
+    if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+        if not any("{prompt}" in item for item in value):
+            raise ValueError("the command template must contain {prompt}")
+        return list(value)
+    raise ValueError("must be a preset name or a list of strings")
+
+
 def resolve_retries(root, flag):
     if flag is not None:
         return int(flag)
@@ -895,6 +918,19 @@ def cmd_run(args):
     cancel_path.unlink(missing_ok=True)  # a stale request must not cancel this run
     cancel_no_check = False
 
+    try:
+        runner = resolve_runner(root)
+    except ValueError as error:
+        print(f'Bad "runner" in .delegate/config.json: {error}')
+        return 2
+    configured_runner = load_config(root).get("runner")
+    if runner == "opencode":
+        runner_name = "opencode"
+    elif isinstance(configured_runner, str):
+        runner_name = configured_runner
+    else:
+        runner_name = "custom"
+
     model = resolve_model(root, args.model)
     timeout = resolve_timeout(root, args.timeout)
     idle = resolve_idle(root, args.idle)
@@ -911,6 +947,7 @@ def cmd_run(args):
         "run_id": run_id,
         "status": "running",
         "model": model,
+        "runner": runner_name,
         "started": now_iso(),
         "ended": None,
         "exit_code": None,
@@ -980,7 +1017,7 @@ def cmd_run(args):
 
             # Find session for retry (only for attempts > 1)
             session_id = None
-            if attempt > 1:
+            if attempt > 1 and runner == "opencode":
                 session_id = find_session(root, step, run_started_ms)
 
             # Attempt 1 walks the fallback chain; a retry stays on the model that did the work.
@@ -990,13 +1027,19 @@ def cmd_run(args):
                     state["models_tried"].append(current_model)
                 write_json(current_path, state)
 
-                command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}"]
-                if session_id:
-                    command.extend(["--session", session_id])
-                command.append(prompt)
-                if attempt == 1:
-                    command.extend(attach_args(root, step))
-                command.extend(["--print-logs", "--log-level", "ERROR"])
+                if runner == "opencode":
+                    command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}"]
+                    if session_id:
+                        command.extend(["--session", session_id])
+                    command.append(prompt)
+                    if attempt == 1:
+                        command.extend(attach_args(root, step))
+                    command.extend(["--print-logs", "--log-level", "ERROR"])
+                else:
+                    command = [
+                        item.replace("{model}", current_model).replace("{title}", f"Step {step}").replace("{prompt}", prompt)
+                        for item in runner
+                    ]
 
                 exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle, cancel_path)
                 state["provider_error"] = provider_error
