@@ -63,7 +63,9 @@ FAKE = textwrap.dedent("""\
 
 
 def git(root, *args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=root, check=True,
+    # No background maintenance: it writes .git/maintenance.lock while some tests delete .git (failed on macOS CI).
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
+                    "-c", "gc.auto=0", *args], cwd=root, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
