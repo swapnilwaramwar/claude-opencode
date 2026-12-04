@@ -10,7 +10,7 @@ const TAIL_BYTES = 8000
 const BIG_EDIT_LINES = 60 // default; a project overrides it with "big_edit_lines" in .delegate/config.json
 const CODE = /\.(py|ts|tsx|js|jsx|mjs|go|rs|java|kt|swift|rb|php|c|h|cc|cpp|cs|html|css|scss|sql|sh)$/
 
-const run = atom({ plugin: 'delegate', key: 'run' } as const, null, { shape: 'run-2' })
+const run = atom({ plugin: 'delegate', key: 'run' } as const, null, { shape: 'run-3' })
 const toasted = atom({ plugin: 'delegate', key: 'toasted' } as const, null, { shape: 'toasted-1' })
 // Session state: `/delegate pause` turns the big-edit guard off in this session only.
 const paused = atom({ plugin: 'delegate', key: 'paused' } as const, false, { shape: 'paused-1' })
@@ -41,6 +41,8 @@ type Current = {
   log?: string
   stopped_because?: string | null
   provider_error?: string | null
+  elapsed_seconds?: number | null
+  usage?: { turns?: number; tokens?: number; cost?: number } | null
   check?: {
     passed?: boolean
     tests_unchanged?: boolean
@@ -70,6 +72,25 @@ function checkView(check: Current['check']): CheckView | null {
 }
 
 // Steps running in their own git worktree (`delegate run N --worktree`): one row each.
+// The header's numbers: `38s · 14k tok · $0.00`. A running step counts from its start.
+function headerNumbers(view: RunView, nowMs: number): string {
+  const started = Date.parse(view.started)
+  const seconds = view.elapsed ?? (view.status === 'running' && !Number.isNaN(started)
+    ? Math.max(0, (nowMs - started) / 1000) : null)
+  const parts: string[] = []
+  if (seconds !== null) {
+    const whole = Math.round(seconds)
+    parts.push(whole < 60 ? `${whole}s`
+      : whole < 3600 ? `${Math.floor(whole / 60)}m ${whole % 60}s`
+      : `${Math.floor(whole / 3600)}h ${Math.floor((whole % 3600) / 60)}m`)
+  }
+  if (view.usage) {
+    const tokens = view.usage.tokens
+    parts.push(`${tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : tokens} tok`, `$${view.usage.cost.toFixed(2)}`)
+  }
+  return parts.length ? ` · ${parts.join(' · ')}` : ''
+}
+
 async function worktreeRows($: EngineInterface, root: string): Promise<ParallelRow[]> {
   const project = root.split('/.delegate/worktrees/')[0]
   const folder = `${project}/.delegate/worktrees`
@@ -147,6 +168,10 @@ async function poll($: EngineInterface) {
     check: checkView(current.check),
     lines,
     parallel: await worktreeRows($, root),
+    elapsed: typeof current.elapsed_seconds === 'number' ? current.elapsed_seconds : null,
+    usage: current.usage
+      ? { turns: current.usage.turns ?? 0, tokens: current.usage.tokens ?? 0, cost: current.usage.cost ?? 0 }
+      : null,
   }
   const before = await read($, run)
   if (JSON.stringify(before) !== JSON.stringify(next)) {
@@ -294,7 +319,7 @@ export const register: Register = on => {
       : ['failed', 'timed_out', 'provider_error', 'cancelled'].includes(view.status) || view.check?.passed === false ? 'red' : 'green'
     return (
       <Box flexDirection="column">
-        <Text bold color={color}>Step {view.step} · {view.status}</Text>
+        <Text bold color={color}>Step {view.step} · {view.status}{headerNumbers(view, Date.now())}</Text>
         <Text dimColor>{view.model} · started {view.started.replace('T', ' ').slice(0, 19)}{view.ended ? ` · ended ${view.ended.replace('T', ' ').slice(11, 19)}` : ''}</Text>
         {view.check && (
           <Box flexDirection="column">

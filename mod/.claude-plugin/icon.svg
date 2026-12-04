@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="delegate: a plan handed off and checked">
+  <rect width="512" height="512" rx="112" fill="#EAF4EE"/>
+  <!-- the plan: a sheet with three lines -->
+  <rect x="72" y="120" width="150" height="196" rx="20" fill="#FFFFFF" stroke="#2F6B4F" stroke-width="14"/>
+  <path d="M106 172h82M106 212h82M106 252h56" stroke="#2F6B4F" stroke-width="14" stroke-linecap="round"/>
+  <!-- the hand-off -->
+  <path d="M244 218h66" stroke="#D98E3B" stroke-width="18" stroke-linecap="round"/>
+  <path d="M296 190l34 28-34 28" fill="none" stroke="#D98E3B" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- the referee's verdict -->
+  <circle cx="378" cy="300" r="74" fill="#2F6B4F"/>
+  <path d="M342 302l26 26 48-54" fill="none" stroke="#FFFFFF" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

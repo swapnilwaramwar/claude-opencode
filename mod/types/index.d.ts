@@ -22,6 +22,8 @@ export type RunView = {
   check: CheckView | null
   lines: string[]
   parallel: ParallelRow[]
+  elapsed: number | null
+  usage: { turns: number; tokens: number; cost: number } | null
 }
 
 declare module 'claude-code' {

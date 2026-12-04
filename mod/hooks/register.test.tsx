@@ -113,7 +113,7 @@ test('the panel follows the session project before the global pointer', async ($
   await $.command.run({ command: 'delegate', args: '' } as never)
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface } as never)
-    expect((await ui.find({ type: 'Text', text: /^Step/ }))?.text).toBe('Step 7 · running')
+    expect((await ui.find({ type: 'Text', text: /^Step/ }))?.text).toMatch(/^Step 7 · running( · \d+h \d+m)?$/)
     await ui.unmount()
   }
 })
@@ -126,7 +126,7 @@ test('the panel follows a run in another project when the session has none', asy
   await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
   await $.command.run({ command: 'delegate', args: '' } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as never)
-  expect((await ui.find({ type: 'Text', text: /^Step/ }))?.text).toBe('Step 2 · running')
+  expect((await ui.find({ type: 'Text', text: /^Step/ }))?.text).toMatch(/^Step 2 · running( · \d+h \d+m)?$/)
   await ui.unmount()
 })
 
@@ -238,3 +238,28 @@ test('steps running in worktrees get a row each', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /Step 2/ })).toBeFalsy()
   await ui.unmount()
 })
+
+test('the header shows the time, tokens and cost of a finished run', async ($, on) => {
+  on('ui.toast', () => ({ value: undefined }))
+  engine(on, {
+    [`${ROOT}/.delegate/current.json`]: run('19', 'checked', {
+      elapsed_seconds: 83.4, usage: { sessions: 1, turns: 12, tokens: 14321, input: 14000, output: 321, cost: 0 },
+    }),
+  }, DELEGATE_PROJECT)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  const ui = await $.ui.mount({ plugin: 'delegate', component: 'Pane', requestId: 'delegate', surface: 'desktop', props: {} } as never)
+  expect((await ui.find({ type: 'Text', text: /^Step 19/ }))?.text).toBe('Step 19 · checked · 1m 23s · 14k tok · $0.00')
+  await ui.unmount()
+})
+
+test('a run without usage shows only its time', async ($, on) => {
+  on('ui.toast', () => ({ value: undefined }))
+  engine(on, { [`${ROOT}/.delegate/current.json`]: run('7', 'checked', { elapsed_seconds: 9.6 }) }, DELEGATE_PROJECT)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  const ui = await $.ui.mount({ plugin: 'delegate', component: 'Pane', requestId: 'delegate', surface: 'desktop', props: {} } as never)
+  expect((await ui.find({ type: 'Text', text: /^Step 7/ }))?.text).toBe('Step 7 · checked · 10s')
+  await ui.unmount()
+})
+
