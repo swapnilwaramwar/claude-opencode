@@ -2,6 +2,14 @@ export type CheckView = {
   passed: boolean
   problems: string[]
   suite: string
+  diff: string | null
+  files: string[]
+}
+
+export type ParallelRow = {
+  step: string
+  status: string
+  model: string
 }
 
 export type RunView = {
@@ -13,6 +21,7 @@ export type RunView = {
   ended: string | null
   check: CheckView | null
   lines: string[]
+  parallel: ParallelRow[]
 }
 
 declare module 'claude-code' {
@@ -20,6 +29,7 @@ declare module 'claude-code' {
     delegate: {
       run: Shaped<RunView | null>
       toasted: Shaped<string | null>
+      paused: Shaped<boolean>
     }
   }
 }

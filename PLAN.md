@@ -808,3 +808,10 @@ two or three times as long.
 - Not done or unsure: if the worktree cannot be created, the run returns 2 with the git error; `.delegate/runs` copy uses `dirs_exist_ok`.
 - Reviewer should look at: `merge_one` (base fallback to `git show HEAD:<path>`), the lock loop, and that the printed "files" count includes PLAN.md.
 - Review (Claude): written by a Sonnet subagent. Claude read the start and merge code in full: the 3-way rules match the spec, nothing is written when any path conflicts, the lock is released in a `finally`, a normal run is untouched. Fixed: a deleted path that is now a folder (a submodule) no longer crashes the start; the merge message counts only the files actually written. Worktree tests 3/3 runs green. README: how to drop a kept worktree.
+
+### Mod (Claude): worktree rows, diff stat, guard pause: DONE
+- FEATURES_PLAN items 10 (panel part), 12 and 13, all in `mod/` (Claude's part).
+- Panel: one yellow row per step running in a worktree (read with `$.fs.list` from `.delegate/worktrees/*/.delegate/current.json`); under PASS/FAIL the diff stat `+A -R in N files` and up to 6 file names; the end-of-run toast carries the diff stat. The `run` atom's shape is now `run-2` (its value gained fields).
+- `/delegate pause` and `/delegate resume`: a session-scoped atom turns the edit-size guard off and on (atoms are per session; nothing carries to other sessions). Not done: the optional per-file line count across several edits.
+- Fixed two old TypeScript warnings that `claude plugin validate` reported (glob escape in the guard, the test harness). Mod tests 16/16.
+

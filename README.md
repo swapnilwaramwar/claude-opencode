@@ -53,15 +53,19 @@ The worker gets only its step's text and the files it may edit, not the whole pl
 ## The live panel
 
 The Claude Code mod in `mod/` adds a "Delegate · opencode" panel. It follows the run live: the step, the status,
-the model, the start and end times, the check verdict, and the last lines of the worker's log. When a run ends you
-get one toast, for example `Delegate · Step 3: checks passed`. `/delegate` opens the panel.
+the model, the start and end times, the check verdict with the diff stat (`+12 -3 in 2 files` and the file names),
+and the last lines of the worker's log. Steps running in their own worktree (`--worktree`) get one row each. When a
+run ends you get one toast, for example `Delegate · Step 3: checks passed · +12 -3 in 2 files`. `/delegate` opens
+the panel.
 
 ![The Delegate panel header after a passing run](docs/panel.png)
 
 The mod also adds the workflow to Claude's system prompt, and an edit-size guard. In a project that has a
 `.delegate/` folder, when Claude tries to write more than 60 lines of code in one edit, the guard sends the edit
-back with the workflow. Tests, `PLAN.md`, other documents and files outside the project are never blocked. Set
-`"big_edit_lines"` in `.delegate/config.json` to change the limit.
+back with the workflow. Test files (the project's `test_globs`), `PLAN.md`, other documents and files outside the
+project are never blocked. Set `"big_edit_lines"` in `.delegate/config.json` to change the limit. For generated
+files, migrations or schemas, `/delegate pause` turns the guard off for this session only, and `/delegate resume`
+turns it back on.
 
 ## Quick start
 

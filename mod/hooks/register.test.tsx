@@ -7,11 +7,17 @@ const BIG = Array.from({ length: 80 }, (_, index) => `line ${index}`).join('\n')
 
 type Files = Record<string, string>
 
-function engine(on: any, files: Files, dirs: string[] = []) {
+type Listing = Record<string, { name: string; kind: 'file' | 'dir' | 'other' }[]>
+
+function engine(on: any, files: Files, dirs: string[] = [], lists: Listing = {}) {
   on('session.cwd', () => ({ value: ROOT }))
+  on('fs.list', (_: unknown, e: { path: string }) => {
+    if (e.path in lists) return { value: lists[e.path] }
+    throw new Error(`ENOENT: ${e.path}`)
+  })
   on('fs.stat', (_: unknown, e: { path: string }) => {
     if (dirs.includes(e.path)) return { value: { kind: 'dir' } }
-    if (e.path in files) return { value: { kind: 'file', size: files[e.path].length } }
+    if (e.path in files) return { value: { kind: 'file', size: (files[e.path] ?? '').length } }
     throw new Error(`ENOENT: ${e.path}`)
   })
   on('fs.read', (_: unknown, e: { path: string }) => {
@@ -185,4 +191,50 @@ test('test_globs from the config are honoured', async ($, on) => {
   expect(denied(check)).toBe(false)
   const go = await $.tool.call({ tool: 'Write', file_path: `${ROOT}/pkg/math_test.go`, content: BIG } as never)
   expect(denied(go)).toBe(true)
+})
+
+test('a checked run toasts its diff stat', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: unknown) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  engine(on, {
+    [`${ROOT}/.delegate/current.json`]: run('13', 'checked', {
+      check: { passed: true, suite: { passed: true, ran: 3, summary: 'OK' },
+        diff_stat: { 'app.py': [3, 1], 'lib/util.py': [2, 0] } },
+    }),
+  }, DELEGATE_PROJECT)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]).toContain('Step 13: checks passed · +5 -1 in 2 files')
+})
+
+test('/delegate pause lets big edits through in this session, /delegate resume stops them again', async ($, on) => {
+  engine(on, {}, DELEGATE_PROJECT)
+  const write = () => $.tool.call({ tool: 'Write', file_path: `${ROOT}/src/schema.py`, content: BIG } as never)
+  expect(denied(await write())).toBe(true)
+  const paused = await $.command.run({ command: 'delegate', args: 'pause' } as never)
+  expect(JSON.stringify(paused)).toContain('paused for this session')
+  expect(denied(await write())).toBe(false)
+  await $.command.run({ command: 'delegate', args: ' Resume ' } as never)
+  expect(denied(await write())).toBe(true)
+})
+
+test('steps running in worktrees get a row each', async ($, on) => {
+  on('ui.toast', () => ({ value: undefined }))
+  const worktrees = `${ROOT}/.delegate/worktrees`
+  engine(on, {
+    [`${ROOT}/.delegate/current.json`]: run('5', 'checked'),
+    [`${worktrees}/1-a/.delegate/current.json`]: run('1', 'running'),
+    [`${worktrees}/2-b/.delegate/current.json`]: run('2', 'checked'),
+  }, DELEGATE_PROJECT, { [worktrees]: [{ name: '1-a', kind: 'dir' }, { name: '2-b', kind: 'dir' }, { name: 'x', kind: 'file' }] })
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  const ui = await $.ui.mount({ plugin: 'delegate', component: 'Pane', requestId: 'delegate', surface: 'desktop', props: {} } as never)
+  expect((await ui.find({ type: 'Text', text: /^Step 5/ }))?.text).toBe('Step 5 · checked')
+  expect((await ui.find({ type: 'Text', text: /worktree/ }))?.text).toBe('⇉ Step 1 · running in a worktree · free-model')
+  expect(await ui.find({ type: 'Text', text: /Step 2/ })).toBeFalsy()
+  await ui.unmount()
 })

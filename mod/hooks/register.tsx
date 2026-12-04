@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { CheckView, RunView } from '../types'
+import type { CheckView, ParallelRow, RunView } from '../types'
 
 const PANE = 'delegate'
 const TITLE = 'Delegate · opencode'
@@ -10,8 +10,10 @@ const TAIL_BYTES = 8000
 const BIG_EDIT_LINES = 60 // default; a project overrides it with "big_edit_lines" in .delegate/config.json
 const CODE = /\.(py|ts|tsx|js|jsx|mjs|go|rs|java|kt|swift|rb|php|c|h|cc|cpp|cs|html|css|scss|sql|sh)$/
 
-const run = atom({ plugin: 'delegate', key: 'run' } as const, null, { shape: 'run-1' })
+const run = atom({ plugin: 'delegate', key: 'run' } as const, null, { shape: 'run-2' })
 const toasted = atom({ plugin: 'delegate', key: 'toasted' } as const, null, { shape: 'toasted-1' })
+// Session state: `/delegate pause` turns the big-edit guard off in this session only.
+const paused = atom({ plugin: 'delegate', key: 'paused' } as const, false, { shape: 'paused-1' })
 
 const WORKFLOW = [
   'Delegation workflow (standing preference of this user).',
@@ -46,6 +48,7 @@ type Current = {
     report_found?: boolean
     headings_removed?: string[]
     suite?: { passed?: boolean; ran?: number | null; summary?: string }
+    diff_stat?: Record<string, [number, number]>
   } | null
 }
 
@@ -58,7 +61,34 @@ function checkView(check: Current['check']): CheckView | null {
   if (check.report_found === false) problems.push('no report in the Progress log')
   if (check.headings_removed?.length) problems.push(`headings removed: ${check.headings_removed.length}`)
   const suite = check.suite ? `${check.suite.summary ?? ''}${check.suite.ran != null ? ` (${check.suite.ran} tests)` : ''}` : ''
-  return { passed: check.passed === true, problems, suite }
+  const stat = check.diff_stat ?? {}
+  const files = Object.keys(stat)
+  const added = files.reduce((sum, file) => sum + (stat[file]?.[0] ?? 0), 0)
+  const removed = files.reduce((sum, file) => sum + (stat[file]?.[1] ?? 0), 0)
+  const diff = files.length ? `+${added} -${removed} in ${files.length} file${files.length === 1 ? '' : 's'}` : null
+  return { passed: check.passed === true, problems, suite, diff, files }
+}
+
+// Steps running in their own git worktree (`delegate run N --worktree`): one row each.
+async function worktreeRows($: EngineInterface, root: string): Promise<ParallelRow[]> {
+  const project = root.split('/.delegate/worktrees/')[0]
+  const folder = `${project}/.delegate/worktrees`
+  const entries = await $.fs.list(folder).catch(() => [])
+  const rows: ParallelRow[] = []
+  for (const entry of entries) {
+    if (entry.kind !== 'dir' || `${folder}/${entry.name}` === root) continue
+    const text = await $.fs.read(`${folder}/${entry.name}/.delegate/current.json`).catch(() => null)
+    if (!text) continue
+    try {
+      const state = JSON.parse(text) as Current
+      if (state.status === 'running') {
+        rows.push({ step: state.step ?? '?', status: state.status, model: state.model ?? '' })
+      }
+    } catch {
+      // a half-written file: the next poll reads it
+    }
+  }
+  return rows
 }
 
 let home: string | null = null
@@ -116,6 +146,7 @@ async function poll($: EngineInterface) {
     ended: current.ended ?? null,
     check: checkView(current.check),
     lines,
+    parallel: await worktreeRows($, root),
   }
   const before = await read($, run)
   if (JSON.stringify(before) !== JSON.stringify(next)) {
@@ -141,7 +172,8 @@ async function poll($: EngineInterface) {
       : next.status === 'failed'
       ? 'opencode failed'
       : next.check
-        ? (next.check.passed ? 'checks passed' : `checks FAILED (${next.check.problems.length})`)
+        ? (next.check.passed ? 'checks passed' : `checks FAILED (${next.check.problems.length})`) +
+          (next.check.diff ? ` · ${next.check.diff}` : '')
         : 'finished'
     $.ui.toast(`Delegate · Step ${next.step}: ${verdict}`)
   }
@@ -152,6 +184,7 @@ async function poll($: EngineInterface) {
 // Only files inside the session's project count; scratch files and other folders are never blocked.
 async function guard($: EngineInterface, filePath: string, text: string) {
   if (!CODE.test(filePath)) return null
+  if (await read($, paused)) return null
   const root = (await $.session.cwd()).replace(/\/+$/, '')
   if (!filePath.startsWith(`${root}/`)) return null
   const inside = filePath.slice(root.length + 1)
@@ -179,7 +212,7 @@ function globToRegExp(glob: string): RegExp {
     else if (glob.startsWith('**', index)) { source += '.*'; index += 2 }
     else if (glob[index] === '*') { source += '[^/]*'; index += 1 }
     else if (glob[index] === '?') { source += '[^/]'; index += 1 }
-    else { source += glob[index].replace(/[.+^${}()|[\]\\]/g, '\\$&'); index += 1 }
+    else { source += (glob[index] ?? '').replace(/[.+^${}()|[\]\\]/g, '\\$&'); index += 1 }
   }
   return new RegExp(`^${source}$`, 's')
 }
@@ -203,13 +236,25 @@ async function projectConfig($: EngineInterface, root: string): Promise<{ limit:
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'delegate', description: 'Show the live panel of the latest opencode run' })
+    await $.command.register({
+      name: 'delegate',
+      description: 'Show the live panel of the latest opencode run; "pause" or "resume" the big-edit guard',
+    })
     $.clock.every(POLL_MS, () => poll($))
     void poll($)
     return next(e)
   })
 
-  on('command.run', { command: 'delegate' }, async $ => {
+  on('command.run', { command: 'delegate' }, async ($, e) => {
+    const word = e.args.trim().toLowerCase()
+    if (word === 'pause') {
+      await update($, paused, () => true)
+      return { text: 'Delegate guard paused for this session: big code edits are allowed until `/delegate resume`.' }
+    }
+    if (word === 'resume') {
+      await update($, paused, () => false)
+      return { text: 'Delegate guard is on again: big code edits go through a PLAN.md step.' }
+    }
     await poll($)
     await $.ui.open({ id: PANE, title: TITLE })
     const view = await read($, run)
@@ -255,8 +300,14 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Text color={view.check.passed ? 'green' : 'red'}>Checks: {view.check.passed ? 'PASS' : 'FAIL'} · {view.check.suite}</Text>
             {view.check.problems.map(problem => <Text color="red">  {problem}</Text>)}
+            {view.check.diff && (
+              <Text dimColor wrap="truncate-end">  {view.check.diff}: {view.check.files.slice(0, 6).join(', ')}{view.check.files.length > 6 ? ` +${view.check.files.length - 6} more` : ''}</Text>
+            )}
           </Box>
         )}
+        {(view.parallel ?? []).map(row => (
+          <Text color="yellow" wrap="truncate-end">⇉ Step {row.step} · {row.status} in a worktree · {row.model}</Text>
+        ))}
         <Text dimColor>────────────────────────</Text>
         {view.lines.slice(-room).map(line => <Text wrap="truncate-end">{line}</Text>)}
       </Box>
