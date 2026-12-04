@@ -192,7 +192,7 @@ crosses a folder), and `lib/**` allows everything under `lib/`. Only exact paths
 ```
 
 - `model`: the `--model` flag wins, then `DELEGATE_MODEL`, then this file, then the built-in default.
-- `test_command`: the command that runs your full suite.
+- `test_command`: the command that runs your full suite. `delegate init` picks it: `pyproject.toml` mentioning pytest, then a real `npm test` script, then `go.mod`, then `Cargo.toml`, else unittest.
 - `timeout_seconds` and `idle_seconds`: the watchdog limits. The `--timeout` and `--idle` flags win.
 - `fallback_models`: models to try, in order, when the provider refuses the current one. `[]` turns fallback off.
   Note: an account-wide limit (opencode's free usage limit) blocks every free model at once.

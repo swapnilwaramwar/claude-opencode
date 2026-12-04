@@ -540,6 +540,49 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 
 ---
 
+## Step 16: test runners other than unittest
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** `delegate init` always writes the unittest command, and the suite line only understands unittest's
+`Ran N tests` / `OK` / `FAILED`. A pytest, JavaScript, Go or Rust project gets `suite: exit code 1` and no count.
+
+**Change (in `delegate.py`, standard library only):**
+- New function `detect_test_command(root)`, checked in this order, first match wins:
+  1. `pyproject.toml` whose text contains `pytest` -> `["python3", "-m", "pytest", "-q"]`
+  2. `package.json` with a `scripts.test` string that is not npm's placeholder (it does not contain
+     `no test specified`) -> `["npm", "test", "--silent"]` (a `package.json` that is not valid JSON is skipped)
+  3. `go.mod` -> `["go", "test", "./..."]`
+  4. `Cargo.toml` -> `["cargo", "test"]`
+  5. else `list(DEFAULT_TEST_COMMAND)`.
+- `delegate init` writes `detect_test_command(root)` as `"test_command"` of a new `config.json`, and puts the same
+  command (joined with spaces) into the new `AGENTS.md` (`{test_command}`).
+- New function `parse_suite(output, code)` returning `(ran, summary)`; `run_suite` uses it. `ran` is an `int` or
+  `None`; the exit code stays the only source of truth for `"passed"`. Rules, tried in this order:
+  - **unittest** (only when the output has a `Ran N tests` line): the last `Ran N tests` gives `ran`; summary is
+    the last line that is `OK` or starts with `FAILED` (as now), else `exit code <code>`.
+  - **pytest:** the last line that, with `=` characters and spaces stripped from both ends, **fully** matches
+    `\d+ \w+(, \d+ \w+)* in [\d.]+s` optionally followed by ` (<h:mm:ss>)` (pytest's final line): `ran` = its
+    passed + failed + errors (`error` or `errors`); summary = that stripped line, for example
+    `1 failed, 4 passed in 0.12s`. (The full match keeps cargo's `... finished in 0.00s` out.)
+  - **jest:** the last line starting with `Tests:` (after stripping spaces): `ran` = its `N total`; summary =
+    that line with runs of spaces squeezed to one, for example `Tests: 1 failed, 3 passed, 4 total`.
+  - **vitest:** the last line that starts with `Tests` and ends with `(N)`: `ran` = N; summary = the line
+    squeezed, for example `Tests 1 failed | 2 passed (3)`.
+  - **cargo test:** every line `test result: ok. N passed; M failed; ...` (or `FAILED.`): `ran` = the sum of all
+    passed and failed; summary = `cargo: <passed> passed; <failed> failed`.
+  - **go test:** lines `ok  <pkg> ...` and `FAIL <pkg> ...` / `FAIL\t<pkg>`: `ran` = the number of `--- PASS:`
+    plus `--- FAIL:` lines when there are any, else `None`; summary = `go: <k> ok, <f> FAIL` (packages).
+  - none of these: `ran = None`, summary `exit code <code>`.
+- `run_suite`: a test command that cannot start (`OSError`, for example `go` not installed) gives
+  `passed: False`, `ran: None`, summary `cannot start: <first word of the command>` instead of a crash.
+- **Speed:** a few regular expressions over the output, once per check.
+- `README.md`: in Settings, one line saying `delegate init` picks the test command (the five rules, short).
+
+**Done when:** `python3 -m unittest tests.test_runners -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -667,3 +710,10 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 - About 10 lines, so Claude wrote it directly instead of starting a worker.
 - Step tests: 4 passed / 0 failed   Full suite: 133 passed / 0 failed (`tests/parallel.py`)
 
+
+### Step 16: test runners other than unittest: DONE
+- Changed: `delegate.py`: added `detect_test_command`, `parse_suite` (unittest, pytest, jest, vitest, cargo, go), `run_suite` uses it and catches `OSError`; `cmd_init` uses the detected command. `README.md`: one line in Settings.
+- Step tests: 17 passed / 0 failed   Full suite: 150 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: the Go package regex (`^(ok|FAIL)\s+\S`) and that `ran` for pytest counts only passed, failed and error words (not skipped).
+- Review (Claude): written by a Sonnet subagent. Claude found and fixed one bug: the Go package regex used `\s+`, which crosses a newline, so a bare `FAIL` line ate the next `ok` line (`0 ok, 2 FAIL` instead of `1 ok, 1 FAIL`); now `[ \t]+`, with a regression test. Detection checked on a real pytest project folder. Not verified against live runner output: pytest, Go and cargo are not installed here, and jest/vitest would need a download; the fixtures follow each runner's documented output.

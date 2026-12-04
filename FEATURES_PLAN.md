@@ -99,7 +99,7 @@ Rules that follow from it:
 - **What:** a backticked entry with `*` or `?` matches with `fnmatch` (for example `src/api/*.ts`).
   Exact names work as now.
 
-### 8. Test runners other than unittest
+### 8. Test runners other than unittest: DONE in Step 16
 - **What:** `delegate init` picks the test command from what it finds (`pyproject.toml` with pytest,
   `package.json` with a test script, `go.mod`, `Cargo.toml`, else unittest). The suite line understands
   pytest, jest/vitest, `go test` and `cargo test` counts. The exit code stays the source of truth.

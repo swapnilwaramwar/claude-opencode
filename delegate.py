@@ -447,6 +447,77 @@ def report_found(root, step):
     return False
 
 
+def detect_test_command(root):
+    root = Path(root)
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file() and "pytest" in pyproject.read_text(errors="replace"):
+        return ["python3", "-m", "pytest", "-q"]
+    package = root / "package.json"
+    if package.is_file():
+        try:
+            script = json.loads(package.read_text()).get("scripts", {}).get("test")
+        except (ValueError, AttributeError, OSError):
+            script = None
+        if isinstance(script, str) and "no test specified" not in script:
+            return ["npm", "test", "--silent"]
+    if (root / "go.mod").is_file():
+        return ["go", "test", "./..."]
+    if (root / "Cargo.toml").is_file():
+        return ["cargo", "test"]
+    return list(DEFAULT_TEST_COMMAND)
+
+
+PYTEST_LINE = re.compile(r"\d+ \w+(?:, \d+ \w+)* in [\d.]+s(?: \(\d+:\d\d:\d\d\))?")
+PYTEST_COUNT = re.compile(r"(\d+) (passed|failed|errors?)\b")
+CARGO_LINE = re.compile(r"test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed")
+GO_PACKAGE = re.compile(r"^(ok|FAIL)[ \t]+\S", re.M)  # [ \t], not \s: a bare "FAIL" line is not a package
+
+
+def squeeze(text):
+    return re.sub(r" +", " ", text.strip())
+
+
+def parse_suite(output, code):
+    lines = [line.strip() for line in output.splitlines()]
+    fallback = f"exit code {code}"
+
+    matches = re.findall(r"Ran (\d+) tests?", output)
+    if matches:
+        summary = fallback
+        for text in lines:
+            if text == "OK" or text.startswith("FAILED"):
+                summary = text
+        return int(matches[-1]), summary
+
+    for text in reversed(lines):
+        stripped = text.strip("= ")
+        if PYTEST_LINE.fullmatch(stripped):
+            ran = sum(int(n) for n, word in PYTEST_COUNT.findall(stripped))
+            return ran, stripped
+
+    for text in reversed(lines):
+        if text.startswith("Tests:"):
+            total = re.search(r"(\d+) total", text)
+            if total:
+                return int(total.group(1)), squeeze(text)
+    for text in reversed(lines):
+        if text.startswith("Tests") and re.search(r"\((\d+)\)$", text):
+            return int(re.search(r"\((\d+)\)$", text).group(1)), squeeze(text)
+
+    cargo = CARGO_LINE.findall(output)
+    if cargo:
+        passed = sum(int(p) for p, _ in cargo)
+        failed = sum(int(f) for _, f in cargo)
+        return passed + failed, f"cargo: {passed} passed; {failed} failed"
+
+    packages = GO_PACKAGE.findall(output)
+    if packages:
+        counted = len(re.findall(r"^--- (?:PASS|FAIL):", output, re.M))
+        return (counted or None), f"go: {packages.count('ok')} ok, {packages.count('FAIL')} FAIL"
+
+    return None, fallback
+
+
 def run_suite(root):
     command = resolve_test_command(root)
     try:
@@ -458,16 +529,10 @@ def run_suite(root):
         output = ""
         passed = False
         code = None
+    except OSError:
+        return {"passed": False, "ran": None, "summary": f"cannot start: {command[0]}", "tail": ""}
 
-    matches = re.findall(r"Ran (\d+) tests?", output)
-    ran = int(matches[-1]) if matches else None
-    summary = None
-    for line in output.splitlines():
-        text = line.strip()
-        if text == "OK" or text.startswith("FAILED"):
-            summary = text
-    if summary is None:
-        summary = f"exit code {code}"
+    ran, summary = parse_suite(output, code)
     # Last 40 lines of output (empty on timeout)
     lines = output.splitlines()
     tail = "\n".join(lines[-40:]) if lines else ""
@@ -661,13 +726,14 @@ def perform_check(root, step):
 def cmd_init(args):
     root = Path(args.root)
     root.mkdir(parents=True, exist_ok=True)
+    test_command = detect_test_command(root)
     template_dir = Path(__file__).resolve().parent / "templates"
     created = []
 
     agents = root / "AGENTS.md"
     if not agents.exists():
         text = (template_dir / "AGENTS.md").read_text()
-        text = text.replace("{test_command}", " ".join(DEFAULT_TEST_COMMAND))
+        text = text.replace("{test_command}", " ".join(test_command))
         agents.write_text(text)
         created.append("AGENTS.md")
 
@@ -682,7 +748,7 @@ def cmd_init(args):
             config,
             {
                 "model": DEFAULT_MODEL,
-                "test_command": DEFAULT_TEST_COMMAND,
+                "test_command": test_command,
                 "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
                 "idle_seconds": DEFAULT_IDLE_SECONDS,
                 "fallback_models": DEFAULT_FALLBACK_MODELS,
