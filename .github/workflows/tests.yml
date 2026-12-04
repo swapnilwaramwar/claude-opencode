@@ -20,3 +20,21 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run the test suite (no network, no opencode needed)
         run: python -m unittest discover -s tests -v
+
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Claude Code (validating and testing a plugin needs no login)
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Validate and type-check the mod
+        shell: bash
+        # TypeScript errors are reported as warnings with exit code 0, so fail on them here.
+        run: |
+          claude plugin validate mod | tee validate.txt
+          if grep -E "TS[0-9]+" validate.txt; then echo "The mod has TypeScript errors (above)."; exit 1; fi
+      - name: Run the mod tests
+        run: claude plugin test mod
