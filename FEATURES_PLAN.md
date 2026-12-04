@@ -12,7 +12,7 @@ quote them. Verify a claim before it goes into the README.
 
 ## The speed rule (applies to every feature)
 
-claude-leash exists to save time and tokens. A feature that slows the normal path does not ship.
+claude-opencode exists to save time and tokens. A feature that slows the normal path does not ship.
 
 | Budget | Limit | How we measure it |
 |---|---|---|
@@ -31,7 +31,7 @@ Rules that follow from it:
 
 ## v0.3: fewer Claude turns per step
 
-### 0. Fail fast on provider errors (first, found while building v0.2)
+### 0. Fail fast on provider errors: DONE in v0.2.1 (Step 9)
 - **Why:** when the free quota runs out, opencode prints `Free usage limit reached` only to its debug log, prints
   nothing on its normal output, and **never exits**. The v0.2 watchdog catches it, but only after `idle_seconds`
   (10 minutes). Two v0.2 steps lost 10 minutes each this way.
@@ -57,7 +57,7 @@ Rules that follow from it:
 - **Tests:** a fake worker that fails the suite once and then fixes it; a fake that edits a test (no retry); a
   retry cap; the session id is passed through.
 
-### 2. Model fallback chain
+### 2. Model fallback chain: DONE in v0.2.1 (Step 9, default fallback `opencode/nemotron-3.5-super-vl-free`)
 - **Why:** free models fail on turn 0 with "rate limit", "Your balance is empty" or "Invalid credential".
 - **What:** `"fallback_models": [...]` in `config.json`. When opencode exits non-zero **and changed no files**
   and its log matches a known provider error, start again at once with the next model. `current.json` records

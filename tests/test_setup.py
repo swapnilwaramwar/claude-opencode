@@ -69,11 +69,11 @@ class SetupTest(Base):
         self.assertTrue((home / ".config" / "opencode" / "AGENTS.md").exists())
 
     def test_version(self):
-        self.assertEqual(delegate.VERSION, "0.2.0")
+        self.assertEqual(delegate.VERSION, "0.2.1")
         with mock.patch("sys.stdout", new=StringIO()) as printed:
             code = delegate.main(["--version"])
         self.assertEqual(code, 0)
-        self.assertIn("delegate 0.2.0", printed.getvalue())
+        self.assertIn("delegate 0.2.1", printed.getvalue())
 
 
 if __name__ == "__main__":

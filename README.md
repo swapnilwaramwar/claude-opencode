@@ -1,8 +1,8 @@
-# claude-leash
+# claude-opencode
 
 **Claude plans. A free model writes the code. A referee makes sure it didn't cheat.**
 
-[![tests](https://github.com/swapnilwaramwar/claude-leash/actions/workflows/tests.yml/badge.svg)](https://github.com/swapnilwaramwar/claude-leash/actions/workflows/tests.yml)
+[![tests](https://github.com/swapnilwaramwar/claude-opencode/actions/workflows/tests.yml/badge.svg)](https://github.com/swapnilwaramwar/claude-opencode/actions/workflows/tests.yml)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
@@ -13,7 +13,7 @@ Tokens from a frontier model like Claude are expensive. Most of them go into typ
 Cheap and free models type code well, but they cut corners: they edit the tests until they pass, touch files they
 were not asked to touch, skip the report, or hang and never come back.
 
-claude-leash splits the work. Claude keeps the thinking: the plan, the acceptance tests and the review.
+claude-opencode splits the work. Claude keeps the thinking: the plan, the acceptance tests and the review.
 [opencode](https://opencode.ai) with a free model does the typing. Then a program checks the result. It does not
 trust what the worker says it did.
 
@@ -44,6 +44,7 @@ trust what the worker says it did.
 | Full suite passes | Your test command must exit 0. |
 | Report written | The worker must add `### Step N` under `## Progress log` in `PLAN.md`. |
 | No headings deleted | Every heading of `PLAN.md` from before the run must still be there. |
+| Provider errors | opencode only logs a quota, balance, key or rate-limit error (or OpenRouter's "0 endpoints" refusal) and may then wait forever. The referee reads its error log, stops the worker at once and starts the next model in `fallback_models` (default: `opencode/nemotron-3.5-super-vl-free`), but only when the failed worker changed nothing. |
 | Watchdog | The worker is stopped when it prints nothing for `idle_seconds` (default 600) or runs longer than `timeout_seconds` (default 1800). The run is still checked. |
 | `diff.patch` | Exactly what the worker changed, measured from the files as they were before the run, not from the last commit. Your own uncommitted edits stay out of it. |
 
@@ -62,12 +63,14 @@ back with the workflow. Tests, `PLAN.md`, other documents and files outside the 
 
 ## Quick start
 
-1. Install [opencode](https://opencode.ai) and check that `opencode run "hello"` answers.
-2. Get claude-leash and put `delegate` on your `PATH`:
+1. Install [opencode](https://opencode.ai) and check that `opencode run "hello"` answers. For more free models
+   with their own quota, connect OpenRouter too (`opencode auth login`, see
+   [Free models on OpenRouter](#free-models-on-openrouter)).
+2. Get claude-opencode and put `delegate` on your `PATH`:
 
    ```sh
-   git clone https://github.com/swapnilwaramwar/claude-leash
-   ln -s "$PWD/claude-leash/delegate.py" ~/.local/bin/delegate
+   git clone https://github.com/swapnilwaramwar/claude-opencode
+   ln -s "$PWD/claude-opencode/delegate.py" ~/.local/bin/delegate
    delegate --version
    ```
 
@@ -82,8 +85,8 @@ back with the workflow. Tests, `PLAN.md`, other documents and files outside the 
 4. Install the Claude Code mod (in a terminal; or the same with `/plugin` inside Claude Code):
 
    ```sh
-   claude plugin marketplace add swapnilwaramwar/claude-leash
-   claude plugin install delegate@claude-delegate
+   claude plugin marketplace add swapnilwaramwar/claude-opencode
+   claude plugin install delegate@claude-opencode
    ```
 
 5. Ask Claude for a feature. With the mod, Claude writes the step and its tests, starts `delegate run N`, and
@@ -98,7 +101,7 @@ Every command takes `--root DIR` (default: the current folder).
 | Command | What it does |
 |---|---|
 | `delegate init [--no-global]` | Creates `AGENTS.md`, `PLAN.md`, `.delegate/config.json`, a `.delegate/` line in `.gitignore`, and opencode's global rules (`$XDG_CONFIG_HOME/opencode/AGENTS.md` or `~/.config/opencode/AGENTS.md`). Only where missing. `--no-global` skips the global rules. |
-| `delegate run N [--model M] [--no-check] [--timeout S] [--idle S]` | Snapshots the project, runs opencode on Step N, streams the log, then checks. Returns 0 only when the worker exits 0, the watchdog did not stop it, and the check passes. Refuses (returns 2) when `PLAN.md` has no `## Step N:` or another run is going. |
+| `delegate run N [--model M] [--no-check] [--timeout S] [--idle S] [--no-fallback]` | Snapshots the project, runs opencode on Step N, streams the log, then checks. On a provider error it moves to the next fallback model; `--no-fallback` turns that off. Returns 0 only when the worker exits 0, the watchdog did not stop it, and the check passes. Refuses (returns 2) when `PLAN.md` has no `## Step N:` or another run is going. |
 | `delegate check N` | Checks the latest run of Step N again. First line: `Step N check: PASS` or `FAIL`. Returns 0 on PASS, 1 on FAIL, 2 when there is no run. |
 | `delegate diff N` | Prints the `diff.patch` of the latest run of Step N. |
 | `delegate status [--json]` | Shows the latest run: step, status, model, times, why it stopped, check result. |
@@ -111,6 +114,42 @@ delegate check 4
 delegate diff 4
 delegate status --json
 ```
+
+## Free models on OpenRouter
+
+opencode's own free models share one account quota: when "Free usage limit reached" appears, every one of them
+stops. OpenRouter's free models have a quota of their own, so they make good main or fallback models.
+
+1. Connect OpenRouter in opencode: `opencode auth login`, pick OpenRouter, paste your key.
+2. OpenRouter's free endpoints may train on your prompts. Allow that at https://openrouter.ai/settings/privacy
+   ("Allow free endpoints that train on request data"), or every request fails with "0 endpoints out of 1
+   requested are available". Your prompts include your code, so think about private projects first.
+3. Put the models in `.delegate/config.json`:
+
+```json
+{
+  "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+  "fallback_models": [
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "openrouter/nvidia/nemotron-3.5-lightning:free",
+    "openrouter/baidu/ernie-5.5-flash-preview:free"
+  ]
+}
+```
+
+One small step (write a function and a script, pass 2 tests), all models at the same time, December 2026:
+
+| Model (OpenRouter, free) | Time | Result |
+|---|---|---|
+| `nvidia/nemotron-3.5-super-vl:free` | 17 s | PASS |
+| `nvidia/nemotron-3.5-lightning:free` | 22 s | PASS |
+| `baidu/ernie-5.5-flash-preview:free` | 26 s | PASS |
+| `google/gemma-4-31b-it:free` | 72 s | failed: rate-limited upstream |
+| `google/gemma-4-26b-a4b-it:free` | 72 s | failed: rate-limited upstream |
+
+`nvidia/nemotron-3-ultra-550b-a55b:free` is the largest and slower to answer, but it handles bigger steps well.
+Free endpoints change speed with load, so treat these numbers as a snapshot, and mix vendors in the chain so one
+busy provider does not stop a run.
 
 ## Writing a step
 
@@ -139,6 +178,7 @@ enforces: put every file the worker may touch on it, in backticks.
   "test_command": ["python3", "-m", "unittest", "discover", "-s", "tests"],
   "timeout_seconds": 1800,
   "idle_seconds": 600,
+  "fallback_models": ["opencode/nemotron-3.5-super-vl-free"],
   "big_edit_lines": 60
 }
 ```
@@ -146,6 +186,8 @@ enforces: put every file the worker may touch on it, in backticks.
 - `model`: the `--model` flag wins, then `DELEGATE_MODEL`, then this file, then the built-in default.
 - `test_command`: the command that runs your full suite.
 - `timeout_seconds` and `idle_seconds`: the watchdog limits. The `--timeout` and `--idle` flags win.
+- `fallback_models`: models to try, in order, when the provider refuses the current one. `[]` turns fallback off.
+  Note: an account-wide limit (opencode's free usage limit) blocks every free model at once.
 - `big_edit_lines`: the edit-size guard of the mod.
 
 Environment variables:
@@ -189,10 +231,19 @@ The test suite of this repository runs in about 15 seconds.
 
 ## Troubleshooting
 
+**The run stopped: provider error.** Every model in the chain was refused, for example with
+`Free usage limit reached` (opencode's free quota is per account, so all free models stop together) or
+`Your balance is empty`. Wait for the quota to reset, add credit, or add a model from another provider to
+`fallback_models`. `delegate status` shows the models tried and the error.
+
+**OpenRouter: "0 endpoints out of 1 requested are available".** OpenRouter's free endpoints may train on
+your prompts, and your account's privacy settings forbid that. Allow it at https://openrouter.ai/settings/privacy
+(your prompts, which include your code, may then be stored and used for training), or use a paid endpoint. A
+working OpenRouter free model is a good `fallback_models` entry: it has its own quota, apart from opencode's.
+
 **The run stopped: idle.** The worker printed nothing for `idle_seconds`. Run the same model by hand with
-`opencode run --print-logs -m <model> "hello"`. If you see `Free usage limit reached` or `Your balance is empty`,
-opencode is waiting on its provider and will not exit by itself: wait for the free quota to reset, add credit, or
-switch model. If the worker is just slow, raise `idle_seconds` or pass `--idle`.
+`opencode run --print-logs -m <model> "hello"` to see what it waits for. If the worker is just slow, raise
+`idle_seconds` or pass `--idle`.
 
 **"Invalid credential"**: a stored key with spaces in it breaks even free models. Remove the key or fix the
 spaces, then try again.
@@ -204,11 +255,11 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.2. The next features (automatic retries, model fallback, `delegate cancel` and `delegate revert`, other
+This is v0.2.1. The next features (automatic retries, model fallback, `delegate cancel` and `delegate revert`, other
 languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
 under one rule: nothing may slow down the normal path.
 
-claude-leash was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and
+claude-opencode was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and
 review.
 
 ## Contributing

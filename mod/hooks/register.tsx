@@ -38,6 +38,7 @@ type Current = {
   ended?: string | null
   log?: string
   stopped_because?: string | null
+  provider_error?: string | null
   check?: {
     passed?: boolean
     tests_unchanged?: boolean
@@ -123,7 +124,7 @@ async function poll($: EngineInterface) {
   if (next.status === 'running' && (!before || before.runId !== next.runId || before.status !== 'running')) {
     void $.ui.open({ id: PANE, title: TITLE })
   }
-  const isDone = next.status === 'checked' || next.status === 'failed' || next.status === 'timed_out' ||
+  const isDone = ['checked', 'failed', 'timed_out', 'provider_error'].includes(next.status) ||
     (next.status === 'finished' && before?.status === 'finished')
   // Claimed before any await, so overlapping polls (timer, /delegate, session start) toast a run once;
   // the stored atom keeps it once across reloads.
@@ -131,7 +132,9 @@ async function poll($: EngineInterface) {
     lastToast = next.runId
     if ((await read($, toasted)) === next.runId) return
     await update($, toasted, () => next.runId)
-    const verdict = next.status === 'timed_out'
+    const verdict = next.status === 'provider_error'
+      ? `provider error (${current.provider_error ?? 'see log'})`
+      : next.status === 'timed_out'
       ? `stopped (${current.stopped_because ?? 'watchdog'})`
       : next.status === 'failed'
       ? 'opencode failed'
@@ -219,7 +222,7 @@ export const register: Register = on => {
     }
     const room = Math.max(4, (e.viewport?.rows ?? 30) - 8)
     const color = view.status === 'running' ? 'yellow'
-      : view.status === 'failed' || view.status === 'timed_out' || view.check?.passed === false ? 'red' : 'green'
+      : ['failed', 'timed_out', 'provider_error'].includes(view.status) || view.check?.passed === false ? 'red' : 'green'
     return (
       <Box flexDirection="column">
         <Text bold color={color}>Step {view.step} · {view.status}</Text>

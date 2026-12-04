@@ -1,5 +1,5 @@
 {
-  "name": "claude-delegate",
+  "name": "claude-opencode",
   "owner": {
     "name": "swapnilwaramwar"
   },
@@ -7,7 +7,7 @@
     {
       "name": "delegate",
       "source": "./mod",
-      "description": "claude-leash: a live panel, a /delegate command, an edit-size guard and a standing workflow for delegating coding to opencode."
+      "description": "claude-opencode: a live panel, a /delegate command, an edit-size guard and a standing workflow for delegating coding to opencode."
     }
   ]
 }

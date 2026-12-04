@@ -137,3 +137,20 @@ test('a run the watchdog stopped gets one toast that says why', async ($, on) =>
   expect(toasts.length).toBe(1)
   expect(toasts[0]).toContain('Step 4: stopped (idle)')
 })
+
+test('a run stopped by a provider error gets one toast naming the error', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: unknown) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  engine(on, {
+    [`${ROOT}/.delegate/current.json`]: run('9', 'provider_error', {
+      stopped_because: 'provider_error', provider_error: 'Free usage limit reached',
+    }),
+  }, DELEGATE_PROJECT)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]).toContain('Step 9: provider error (Free usage limit reached)')
+})

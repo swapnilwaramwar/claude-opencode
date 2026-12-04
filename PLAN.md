@@ -1,4 +1,4 @@
-# PLAN.md: claude-delegate
+# PLAN.md: claude-opencode
 
 **Goal:** a permanent setup where Claude plans and reviews, and opencode does the token-heavy work. Two parts:
 - `delegate.py`: a command-line program that hands one `PLAN.md` step to opencode, logs the run live, and then
@@ -251,16 +251,16 @@ it), and there is no way to see which version is installed.
 **Files you may edit:** `README.md`
 
 **Change:** rewrite `README.md` for people who find the project on GitHub. The project's public name is
-**claude-leash**; the command stays `delegate`; the Claude Code mod is `delegate` in the marketplace
-`claude-delegate`. Keep every fact that is in the current README (commands, settings, troubleshooting), and add
+**claude-opencode**; the command stays `delegate`; the Claude Code mod is `delegate` in the marketplace
+`claude-opencode`. Keep every fact that is in the current README (commands, settings, troubleshooting), and add
 what Steps 3-7 changed. Plain words, short sentences, no marketing words ("revolutionary", "blazing", "seamless").
 Sections, in this order:
-1. `# claude-leash` and one bold line: **Claude plans. A free model writes the code. A referee makes sure it
+1. `# claude-opencode` and one bold line: **Claude plans. A free model writes the code. A referee makes sure it
    didn't cheat.** Then 4 badges as plain Markdown images: the GitHub Actions badge
-   `https://github.com/swapnilwaramwar/claude-leash/actions/workflows/tests.yml/badge.svg` (linked to the Actions
+   `https://github.com/swapnilwaramwar/claude-opencode/actions/workflows/tests.yml/badge.svg` (linked to the Actions
    page), and from shields.io: license MIT, Python 3.10+, "dependencies: none".
 2. **Why** (5-7 lines): frontier-model tokens are expensive; cheap and free models are good at typing code but
-   cut corners (they edit the tests, touch files they should not, skip steps, or hang). claude-leash lets Claude
+   cut corners (they edit the tests, touch files they should not, skip steps, or hang). claude-opencode lets Claude
    keep the thinking (plan, tests, review) and hands the typing to opencode with a free model, then checks the
    result with a program, not with trust.
 3. **How it works**: a small ASCII diagram in a code block: Claude writes the PLAN.md step + failing tests →
@@ -272,10 +272,10 @@ Sections, in this order:
 5. **The live panel**: one paragraph on the Claude Code mod (live log, PASS/FAIL header, one toast, `/delegate`,
    the edit-size guard that sends edits over 60 lines of code back to the workflow, `big_edit_lines` to change
    it). Include the image `docs/panel.png` with alt text.
-6. **Quick start**: install opencode (link https://opencode.ai), `git clone https://github.com/swapnilwaramwar/claude-leash`,
-   `ln -s "$PWD/claude-leash/delegate.py" ~/.local/bin/delegate`, `delegate init` in a project, install the mod
-   (in a terminal: `claude plugin marketplace add swapnilwaramwar/claude-leash` then
-   `claude plugin install delegate@claude-delegate`; or the same with `/plugin` inside Claude Code), then a
+6. **Quick start**: install opencode (link https://opencode.ai), `git clone https://github.com/swapnilwaramwar/claude-opencode`,
+   `ln -s "$PWD/claude-opencode/delegate.py" ~/.local/bin/delegate`, `delegate init` in a project, install the mod
+   (in a terminal: `claude plugin marketplace add swapnilwaramwar/claude-opencode` then
+   `claude plugin install delegate@claude-opencode`; or the same with `/plugin` inside Claude Code), then a
    first step.
 7. **Commands**: `init`, `run`, `check`, `diff`, `status`, `--version`, each with a one-line example and the
    flags (`--root`, `--model`, `--no-check`, `--timeout`, `--idle`, `--json`, `--no-global`).
@@ -291,6 +291,48 @@ Sections, in this order:
     run `python3 -m unittest discover -s tests` and `claude plugin test mod`. **License**: MIT, see `LICENSE`.
 
 **Done when:** the full suite passes, and Claude's review of the text.
+
+---
+
+## Step 9: a fallback model, and fail fast on provider errors
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** when the model's provider refuses (quota, empty balance, bad key, rate limit), opencode prints the
+error only to its debug log, prints nothing else and never exits. The watchdog then waits the whole
+`idle_seconds` (600 s). There is also no second model to try.
+
+**Change (in `delegate.py`, standard library only):**
+- Constant `DEFAULT_FALLBACK_MODELS = ["opencode/nemotron-3.5-super-vl-free"]`. `delegate init` also writes
+  `"fallback_models"` (that list) into a new `config.json`. The list comes from `config.json`
+  `"fallback_models"` when the key is there (an empty list means no fallback), else the default.
+- The opencode command gets three more arguments **at the end**, after the prompt:
+  `"--print-logs", "--log-level", "ERROR"`. Its stderr stays merged into the log as now.
+- **A provider error** is an output line that contains `stream error`, does **not** contain `agent=title` (the
+  title helper fails harmlessly on paid models), and contains one of these texts (case ignored):
+  `Free usage limit reached`, `Your balance is empty`, `Invalid credential`, `rate limit`, `insufficient_quota`.
+  Put the texts in a module constant `PROVIDER_ERRORS`.
+- When the reader thread sees a provider error, the main loop stops the worker **at once** (same stop path as the
+  watchdog: SIGTERM to the group, SIGKILL after 5 s). Then:
+  - if no file changed since the run started (a new `snapshot(root)` has the same `files` and `tests` as
+    `before.json`) and a fallback model is left that was not tried yet, write the line
+    `--- delegate: <model> failed (<the matched text>); switching to <next model> ---` to the log (and print it),
+    set `current.json` `"model"` to the next model, and start opencode again with it, into the **same**
+    `opencode.log` (append). The watchdog clocks start again for the new attempt.
+  - otherwise stop: `"stopped_because": "provider_error"`, `"status": "provider_error"` (also after the check),
+    and `"provider_error"`: the matched text. The run is still checked unless `--no-check`, and returns 1.
+- `current.json` gets `"models_tried"`: every model started, in order (one entry on a normal run), and
+  `"provider_error": null` on a run without one.
+- `delegate run --no-fallback` never switches model.
+- `delegate status` prints `models tried: a, b` when more than one model was tried, and
+  `provider error: <text>` when it is set.
+- **Speed:** a normal run must not wait any longer than now. Reading the log lines for the error texts is a plain
+  substring test per line.
+- `README.md`: add `fallback_models` to the Settings section (example and one line), `--no-fallback` to the
+  `run` row of the Commands table, and one row "Provider errors" to the "What the referee checks" table: a quota,
+  balance, key or rate-limit error stops the worker at once and moves to the next model in `fallback_models`.
+
+**Done when:** `python3 -m unittest tests.test_fallback -v` passes, and the full suite passes.
 
 ---
 
@@ -315,7 +357,7 @@ Sections, in this order:
 - Added (Claude): `~/.delegate/latest.json` pointer written by `run` (`DELEGATE_HOME` overrides; tests use a temporary folder), so the panel follows runs in any project. Test: `test_latest_run_pointer_for_the_panel`.
 - Bug found by the first real run: opencode reads its project from `PWD`, which still named the caller's folder, so Step 2 ran in another project and added a stray report there (removed; backup kept). `delegate check` caught it (`report found: False`). Fix: `run` passes `PWD=<root>`. Test: `test_opencode_sees_the_project_as_its_folder`. Suite: 23/23.
 - Step 2 (README) re-run through `delegate`: check PASS. Claude added the real mod install commands and the `latest.json` / `PWD` notes.
-- Installed: `~/.local/bin/delegate` links to `delegate.py`; mod installed with `claude plugin install delegate@claude-delegate` (user scope, read from `mod/`).
+- Installed: `~/.local/bin/delegate` links to `delegate.py`; mod installed with `claude plugin install delegate@claude-delegate` (since v0.2.1: `delegate@claude-opencode`; user scope, read from `mod/`).
 
 ### Step 3: a unique folder for every run: DONE
 - Changed: `delegate.py`: added `new_run_dir(root, step)` (microsecond run_id, `-2`/`-3` suffix on collision, `mkdir(exist_ok=False)`) and `cmd_run` now uses it.
@@ -361,4 +403,14 @@ Sections, in this order:
 - Claude wrote `README.md` from the Step 8 spec, keeping every fact of the old README and adding Steps 3-7.
 - Full suite: 60 passed / 0 failed. Mod tests: 9/9.
 - Follow-up: fail fast on provider errors instead of waiting for the idle limit (FEATURES_PLAN.md, v0.3 item 0).
+
+### Step 9: a fallback model, and fail fast on provider errors: DONE (written by Claude)
+- opencode could not do this step: on Nemotron the run printed its header and then nothing for 5 minutes (watchdog: `idle`). `--print-logs` showed `Free usage limit reached` for both free models: the free quota is per account.
+- Claude wrote it in small edits: `run_worker()` (one attempt: watchdog plus a provider-error scan of each log line, title-helper errors ignored), `cmd_run` loops over `[model] + fallback_models` and switches only when the failed worker changed no file, new status `provider_error`, `models_tried`, `provider_error` in `current.json`, `--no-fallback`, status lines, `fallback_models` in `init`. README and FEATURES_PLAN updated; version 0.2.1.
+- Mod (Claude): `provider_error` runs are red and get one toast naming the error. Mod tests 10/10.
+- Step tests: 11 passed / 0 failed   Full suite: 71 passed / 0 failed (~19 s).
+- The repo was renamed to claude-opencode (the user's choice); GitHub redirects the old URL.
+- Follow-up (Claude, same day): OpenRouter's privacy refusal (`Error: 0 endpoints out of 1 requested ...`, opencode exits 1 at once) is now a provider error too. Detection now trusts only opencode's own lines (`timestamp=... level=ERROR` or a leading `Error: `), because a worker editing `delegate.py` prints these texts in diffs (new test caught that false alarm). Fixed a crash: on macOS `os.killpg` on an exited worker raises `PermissionError`. Suite 73/73. Real run: OpenRouter Nemotron refused, switched to OpenCode Nemotron, quota refused, clean stop in 8.5 s.
+- Follow-up 2 (Claude): benchmark of free OpenRouter models on one small step (function + script, 2 tests), same time, no fallback: nemotron-3.5-super-vl 17 s PASS, nemotron-3.5-lightning 22 s PASS, ernie-5.5-flash-preview 26 s PASS, gemma-4-31b-it and gemma-4-26b-a4b-it failed after 72 s ("temporarily rate-limited upstream"). Added `rate-limited` to `PROVIDER_ERRORS` (it did not match `rate limit`) with a test. Suite 74/74 (~20 s, at the budget).
+- Names (Claude): the repo, the README, the plan and the marketplace are all `claude-opencode` now; the mod installs as `delegate@claude-opencode`. Earlier entries in this log keep the names that were true when they were written.
 

@@ -14,11 +14,22 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
 DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]
 DEFAULT_TIMEOUT_SECONDS = 1800
 DEFAULT_IDLE_SECONDS = 600
+DEFAULT_FALLBACK_MODELS = ["opencode/nemotron-3.5-super-vl-free"]
+# opencode only logs these (with --print-logs) and then waits forever, so delegate stops the worker itself.
+PROVIDER_ERRORS = [
+    "Free usage limit reached",
+    "Your balance is empty",
+    "Invalid credential",
+    "rate limit",
+    "rate-limited",  # OpenRouter: "temporarily rate-limited upstream"
+    "insufficient_quota",
+    "0 endpoints out of",  # OpenRouter: its privacy or guardrail settings removed every endpoint of the model
+]
 PROMPT = (
     "Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log "
     "and stop. You run unattended: never ask a question or wait for an answer."
@@ -78,6 +89,45 @@ def resolve_idle(root, flag):
     if value is not None:
         return float(value)
     return DEFAULT_IDLE_SECONDS
+
+
+def resolve_fallbacks(root):
+    config = load_config(root)
+    if "fallback_models" in config:
+        return list(config["fallback_models"] or [])
+    return list(DEFAULT_FALLBACK_MODELS)
+
+
+def find_provider_error(line):
+    """The PROVIDER_ERRORS text in one of opencode's own error lines, or None.
+
+    Only opencode's log lines (`timestamp=... level=ERROR ...`) and its final `Error: ...` line count, so code or
+    diffs that mention these texts never stop a worker. The title helper's errors are harmless and never count."""
+    is_log_error = line.startswith("timestamp=") and "level=ERROR" in line
+    if not (is_log_error or line.startswith("Error: ")) or "agent=title" in line:
+        return None
+    lowered = line.lower()
+    for text in PROVIDER_ERRORS:
+        if text.lower() in lowered:
+            return text
+    return None
+
+
+def stop_worker(process, reader):
+    # macOS answers PermissionError, not ProcessLookupError, for the group of a worker that already exited.
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    reader.join(timeout=5)
 
 
 def find_opencode():
@@ -460,6 +510,7 @@ def cmd_init(args):
                 "test_command": DEFAULT_TEST_COMMAND,
                 "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
                 "idle_seconds": DEFAULT_IDLE_SECONDS,
+                "fallback_models": DEFAULT_FALLBACK_MODELS,
             },
         )
         created.append(".delegate/config.json")
@@ -502,6 +553,65 @@ def new_run_dir(root, step):
         suffix += 1
     run_dir.mkdir(parents=True, exist_ok=False)
     return run_id, run_dir
+
+
+def run_worker(root, command, log_handle, timeout, idle):
+    """One worker attempt. Returns (exit_code, stopped_because, provider_error)."""
+    # opencode reads its project folder from PWD, which still names the caller's folder after a cwd change.
+    process = subprocess.Popen(
+        command, cwd=root, env={**os.environ, "PWD": str(Path(root).resolve())},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, bufsize=1, start_new_session=True,
+    )
+    started = time.monotonic()
+    last_line = [started]
+    found = []
+
+    def read_output():
+        if process.stdout is None:
+            return
+        with process.stdout:
+            for line in process.stdout:
+                last_line[0] = time.monotonic()
+                clean = ANSI.sub("", line)
+                log_handle.write(clean)
+                log_handle.flush()
+                sys.stdout.write(clean)
+                sys.stdout.flush()
+                if not found:
+                    error = find_provider_error(clean)
+                    if error:
+                        found.append(error)
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
+    stopped_because = None
+    while reader.is_alive():
+        reader.join(timeout=0.2)
+        if found:
+            stopped_because = "provider_error"
+            break
+        if not reader.is_alive():
+            break
+        now = time.monotonic()
+        if now - started > timeout:
+            stopped_because = "timeout"
+            break
+        if now - last_line[0] > idle:
+            stopped_because = "idle"
+            break
+    if stopped_because is None and found:
+        stopped_because = "provider_error"
+    if stopped_because is None:
+        # opencode can close its output and still not exit: give it the idle time, then stop it.
+        remaining = max(0.0, min(idle, timeout - (time.monotonic() - started)))
+        try:
+            process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            stopped_because = "idle"
+    if stopped_because is not None:
+        stop_worker(process, reader)
+    return process.wait(), stopped_because, (found[0] if found else None)
 
 
 def cmd_run(args):
@@ -548,6 +658,8 @@ def cmd_run(args):
         "log": log_rel,
         "check": None,
         "stopped_because": None,
+        "models_tried": [],
+        "provider_error": None,
     }
     write_json(current_path, state)
     # The Claude Code panel follows the latest run in any project through this pointer.
@@ -555,89 +667,37 @@ def cmd_run(args):
     pointer.parent.mkdir(parents=True, exist_ok=True)
     write_json(pointer, {"root": str(root.resolve()), "run_id": run_id, "started": state["started"]})
 
-    command = [
-        find_opencode(),
-        "run",
-        "-m",
-        model,
-        "--title",
-        f"Step {step}",
-        PROMPT.format(step=step),
-    ]
+    fallbacks = [] if args.no_fallback else resolve_fallbacks(root)
+    models = [model] + [name for name in fallbacks if name != model]
+    stopped_status = {"provider_error": "provider_error", "idle": "timed_out", "timeout": "timed_out"}
 
     log_path = run_dir / "opencode.log"
-    stopped_because = None
     with open(log_path, "w", encoding="utf-8") as log_handle:
-        # opencode reads its project folder from PWD, which still names the caller's folder after a cwd change.
-        process = subprocess.Popen(
-            command,
-            cwd=root,
-            env={**os.environ, "PWD": str(root.resolve())},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )
-        started = time.monotonic()
-        last_line = [started]
-
-        def read_output():
-            if process.stdout is None:
-                return
-            with process.stdout:
-                for line in process.stdout:
-                    last_line[0] = time.monotonic()
-                    clean = ANSI.sub("", line)
-                    log_handle.write(clean)
-                    log_handle.flush()
-                    sys.stdout.write(clean)
-                    sys.stdout.flush()
-
-        reader = threading.Thread(target=read_output, daemon=True)
-        reader.start()
-
-        while reader.is_alive():
-            reader.join(timeout=0.2)
-            if not reader.is_alive():
+        for index, current_model in enumerate(models):
+            state["model"] = current_model
+            state["models_tried"].append(current_model)
+            write_json(current_path, state)
+            command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}",
+                       PROMPT.format(step=step), "--print-logs", "--log-level", "ERROR"]
+            exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle)
+            state["provider_error"] = provider_error
+            if stopped_because != "provider_error" or index + 1 >= len(models):
                 break
-            now = time.monotonic()
-            if now - started > timeout:
-                stopped_because = "timeout"
+            # Switch only when the failed worker left no trace: a half-done edit is Claude's to review.
+            now = snapshot(root)
+            if now["files"] != before["files"] or now["tests"] != before["tests"]:
                 break
-            if now - last_line[0] > idle:
-                stopped_because = "idle"
-                break
-
-        if stopped_because is None:
-            # opencode can close its output and still not exit: give it the idle time, then stop it.
-            remaining = max(0.0, min(idle, timeout - (time.monotonic() - started)))
-            try:
-                process.wait(timeout=remaining)
-            except subprocess.TimeoutExpired:
-                stopped_because = "idle"
-
-        if stopped_because is not None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            reader.join(timeout=5)
-        exit_code = process.wait()
+            note = f"--- delegate: {current_model} failed ({provider_error}); switching to {models[index + 1]} ---\n"
+            log_handle.write(note)
+            log_handle.flush()
+            sys.stdout.write(note)
+            sys.stdout.flush()
 
     state["ended"] = now_iso()
     state["exit_code"] = exit_code
     state["stopped_because"] = stopped_because
     if stopped_because is not None:
-        state["status"] = "timed_out"
+        state["status"] = stopped_status[stopped_because]
     else:
         state["status"] = "finished" if exit_code == 0 else "failed"
     write_json(current_path, state)
@@ -647,7 +707,7 @@ def cmd_run(args):
         _, verdict, _ = perform_check(root, step)
         state["check"] = verdict
         if stopped_because is not None:
-            state["status"] = "timed_out"
+            state["status"] = stopped_status[stopped_because]
         elif exit_code == 0:
             state["status"] = "checked"
         write_json(current_path, state)
@@ -693,6 +753,11 @@ def cmd_status(args):
     stopped = data.get("stopped_because")
     if stopped:
         print(f"stopped: {stopped}")
+    tried = data.get("models_tried") or []
+    if len(tried) > 1:
+        print(f"models tried: {', '.join(tried)}")
+    if data.get("provider_error"):
+        print(f"provider error: {data['provider_error']}")
     check = data.get("check")
     if check is not None:
         print(f"check: {'PASS' if check.get('passed') else 'FAIL'}")
@@ -714,6 +779,7 @@ def main(argv=None):
     run_parser.add_argument("--model")
     run_parser.add_argument("--timeout", type=float)
     run_parser.add_argument("--idle", type=float)
+    run_parser.add_argument("--no-fallback", action="store_true")
     run_parser.add_argument("--no-check", action="store_true")
     run_parser.add_argument("--root", default=".")
     run_parser.set_defaults(func=cmd_run)
