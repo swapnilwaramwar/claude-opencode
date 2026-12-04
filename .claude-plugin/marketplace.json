@@ -1,0 +1,13 @@
+{
+  "name": "claude-delegate",
+  "owner": {
+    "name": "swapnilwaramwar"
+  },
+  "plugins": [
+    {
+      "name": "delegate",
+      "source": "./mod",
+      "description": "claude-leash: a live panel, a /delegate command, an edit-size guard and a standing workflow for delegating coding to opencode."
+    }
+  ]
+}

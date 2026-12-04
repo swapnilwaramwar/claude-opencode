@@ -1,0 +1,364 @@
+# PLAN.md: claude-delegate
+
+**Goal:** a permanent setup where Claude plans and reviews, and opencode does the token-heavy work. Two parts:
+- `delegate.py`: a command-line program that hands one `PLAN.md` step to opencode, logs the run live, and then
+  runs the mechanical review checks (tests unchanged, only allowed files changed, suite passes, report in the
+  right place, no headings deleted).
+- `mod/`: a Claude Code mod (Claude builds it) with a live side panel that follows the run, a notification at the
+  end, a `/delegate` command, and a system-prompt section that makes the workflow standing.
+
+**How this plan runs:** Claude writes each step and its tests. opencode does one step per run. Claude reviews.
+
+---
+
+## Step 1: the `delegate.py` program
+
+**Files you may edit:** `delegate.py` (new file)
+
+**Done when:** `python3 -m unittest tests.test_cli -v` passes (all tests).
+
+### Basics
+- One file, Python 3.10+, standard library only. Shebang `#!/usr/bin/env python3`.
+- `main(argv=None) -> int` parses arguments with `argparse` and returns the exit code; at the bottom,
+  `if __name__ == "__main__": sys.exit(main())`. **Never call `sys.exit` inside `main`** (the tests call `main`).
+- Every subcommand takes `--root DIR` (default: the current directory). All paths are relative to the root.
+- Constants: `DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"`,
+  `DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]`,
+  `PROMPT = "Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log and stop."`
+- Folder `.delegate/` under the root holds: `config.json` (optional), `current.json` (the latest run), and
+  `runs/<run_id>/` with `before.json`, `opencode.log`, `check.json`. `run_id = f"{step}-{UTC time as %Y%m%dT%H%M%S}"`.
+- Settings: `config.json` may hold `"model"` and `"test_command"` (a list of strings). Missing file or key: use the
+  defaults. Model order: `--model` flag, then the `DELEGATE_MODEL` environment variable, then config, then default.
+- The opencode program: the `DELEGATE_OPENCODE` environment variable, else `shutil.which("opencode")`, else
+  `~/.opencode/bin/opencode`.
+- Write every JSON file with `indent=2`.
+
+### `delegate init`
+Create, **only where missing** (never overwrite): `AGENTS.md` (from `templates/AGENTS.md` next to `delegate.py`,
+with `{test_command}` replaced by the default test command joined with spaces), `PLAN.md` (a copy of
+`templates/PLAN.md`), `.delegate/config.json` (`{"model": DEFAULT_MODEL, "test_command": DEFAULT_TEST_COMMAND}`).
+Add the line `.delegate/` to `.gitignore` (create the file if needed) unless it is already a line there.
+Works in a folder that is not a git repository. Print one line per file created. Return 0.
+
+### `delegate run STEP [--model M] [--no-check]`
+1. **Refuse (return 2, print why, start nothing)** when:
+   - `PLAN.md` has no line starting with `## Step {STEP}:`;
+   - `current.json` says `"status": "running"` and its `"pid"` is a live process (`os.kill(pid, 0)` succeeds).
+2. Take the **snapshot** (see below) and write it to `runs/<run_id>/before.json`.
+3. Write `current.json`: `{"step", "run_id", "status": "running", "model", "started" (ISO time), "ended": null,
+   "exit_code": null, "pid": os.getpid(), "log": "<path of opencode.log relative to the root>", "check": null}`.
+4. Run `[opencode, "run", "-m", model, "--title", f"Step {STEP}", PROMPT.format(step=STEP)]` with `cwd=root`,
+   stdout and stderr merged. Read its output **line by line** as it arrives; for each line, remove ANSI escape
+   codes (`re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line)`), write it to `opencode.log` and **flush right away**
+   (the Claude Code panel follows this file live), and also print it.
+5. When opencode exits: set `"ended"`, `"exit_code"`, and `"status"`: `"finished"` (exit 0) or `"failed"` (other).
+6. Unless `--no-check`: run the check (below), store its verdict in `current.json` `"check"`, and when opencode
+   exited 0 set `"status": "checked"`. A failed opencode run is still checked but keeps `"status": "failed"`.
+7. Return 0 when opencode exited 0 and (with the check) the verdict passed; otherwise 1.
+
+### The snapshot (in `before.json`)
+`{"tests": {path: sha256}, "files": {path: sha256}, "headings": [...]}`, every path relative to the root with `/`.
+- `tests`: every file under `tests/` (any depth), skipping `__pycache__` folders and `.pyc` files.
+- `files`: every path printed by `git ls-files -m -o --exclude-standard` (run in the root), skipping paths under
+  `.delegate/`; a listed path that is missing from disk gets the hash `null`.
+- `headings`: every line of `PLAN.md` that starts with `#`, without its line ending.
+
+### The check (`delegate check STEP`, and step 6 of `run`)
+Use the `before.json` of the **latest run of STEP** (the newest `runs/<STEP>-*` folder); none: print why, return 2.
+Take a new snapshot and compare:
+- `tests_changed`: paths in both snapshots' `tests` whose hash differs; `tests_added`: only in the new one;
+  `tests_removed`: only in the old one. `tests_unchanged` is true when all three are empty.
+- `changed_files`: over the union of both snapshots' `files` keys, the paths whose hash differs or that are in
+  only one of them, **plus** the changed test paths; minus `PLAN.md` and anything under `.delegate/`; sorted.
+  (A file that was clean in git before the run and changed during it shows up only in the new listing, so it counts.)
+- `allowed`: from `PLAN.md`, the section that starts at the line `## Step {STEP}:` and ends before the next line
+  that starts with `## ` or `# `; in it, the first line containing `Files you may edit`; every text between
+  backticks on that line, in order. No such line: `None`.
+- `outside_allowed`: `changed_files` not in `allowed` and not under `tests/` (sorted). Empty when `allowed` is `None`.
+- `suite`: run the test command in the root (capture output, timeout 900 s): `{"passed": exit code == 0,
+  "ran": int from the last match of r"Ran (\d+) tests?" or None, "summary": the last line that is "OK" or starts
+  with "FAILED", else "exit code N"}`.
+- `report_found`: `PLAN.md` has a line starting with `### Step {STEP}` that comes after the line `## Progress log`
+  with no line starting with `# ` or `## ` between them.
+- `headings_removed`: lines in the old `headings` that are not in the new `PLAN.md`'s heading lines (in order).
+- `passed`: `tests_unchanged` and not `outside_allowed` and `suite["passed"]` and `report_found` and not
+  `headings_removed`.
+Write the verdict (all the keys above plus `"step"`) to `runs/<run_id>/check.json`; when `current.json` is this
+run, also store it there under `"check"`. Print a summary of at most 12 lines, first line exactly
+`Step {STEP} check: PASS` or `Step {STEP} check: FAIL`, then one line per check. Return 0 when passed, else 1.
+
+### `delegate status [--json]`
+No `current.json`: print `no runs yet`, return 0. With `--json`: print the file's JSON. Otherwise print a few
+lines: step, status, model, started, ended, and the check's PASS/FAIL. Return 0.
+
+**Reviewer checks:** the log is flushed per line; `main` never calls `sys.exit`; nothing outside the standard library.
+
+---
+
+## Step 2: README
+
+**Files you may edit:** `README.md` (new file)
+
+**Change:** a README for a person who has not seen this project: what it is (one paragraph), install
+(make `delegate` runnable: `ln -s <path>/delegate.py ~/.local/bin/delegate`, and install the mod, see "Install the
+mod" in this plan once Claude writes it), the daily workflow (Claude writes the step and tests, `delegate run N`,
+`delegate check N`, Claude reviews), every subcommand with an example, the `.delegate/` folder layout, settings
+(`config.json`, `DELEGATE_MODEL`, `DELEGATE_OPENCODE`), and troubleshooting ("Invalid credential": a stored key with
+spaces breaks even free models; "Your balance is empty": use the free model or add credit). Plain words, short
+sentences. No marketing.
+
+**Done when:** the full suite still passes, and Claude's review of the text.
+
+---
+
+## Step 3: a unique folder for every run
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** `run_id` has one-second precision, so two runs of one step in the same second share one
+`runs/<run_id>/` folder and the second run overwrites the first one's `before.json` and `opencode.log`.
+
+**Change:**
+- In `delegate.py`, add `new_run_dir(root, step) -> tuple[str, Path]`. It makes the run's folder and returns
+  `(run_id, run_dir)`.
+  - `run_id = f"{step}-{UTC time as %Y%m%dT%H%M%S%f}"` (microseconds added; take the time with
+    `datetime.now(timezone.utc)` so the tests can freeze it).
+  - If `.delegate/runs/<run_id>` already exists, add `-2`, then `-3`, and so on, until the name is free.
+  - Create the folder with `mkdir(parents=True, exist_ok=False)`, so two runs can never share one folder.
+- `cmd_run` uses `new_run_dir` in place of its own `run_id` and `mkdir` lines. Nothing else in `cmd_run` changes.
+- `perform_check` still picks the newest run by folder name. Do not change it: the new names sort after the
+  old ones, and `-2` sorts after the name without a suffix.
+- `README.md`: update the `run_id` sentence in the `.delegate/` layout section to the new format, with the
+  example `2-20261204T120000123456` and one short sentence about the `-2` suffix.
+
+**Done when:** `python3 -m unittest tests.test_run_id -v` passes, and the full suite passes.
+
+---
+
+## Step 4: a watchdog for the worker
+
+**Files you may edit:** `delegate.py`
+
+**Problem:** `cmd_run` waits for opencode with no limit. opencode can hang after a tool call or wait for an
+answer on its input, and then `delegate run` never ends. It also shares delegate's input (stdin).
+
+**Change (all in `delegate.py`, standard library only):**
+- Constants: `DEFAULT_TIMEOUT_SECONDS = 1800`, `DEFAULT_IDLE_SECONDS = 600`.
+- `PROMPT` becomes: `"Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log
+  and stop. You run unattended: never ask a question or wait for an answer."`
+- `delegate init` also writes `"timeout_seconds"` and `"idle_seconds"` (the defaults) into a new `config.json`.
+- `delegate run` takes `--timeout SECONDS` and `--idle SECONDS` (floats). Order for each: the flag, then
+  `config.json` (`"timeout_seconds"`, `"idle_seconds"`), then the default.
+- Start opencode with `stdin=subprocess.DEVNULL` and `start_new_session=True` (its own process group).
+- Read its output in a **reader thread** (same per-line handling as now: strip ANSI, write, flush, print) that
+  records the time of the last line. The main thread loops on `reader.join(timeout=0.2)` until the reader ends.
+  When the reader ends (opencode closed its output), go straight on to `process.wait()`: **no extra waiting** on a
+  normal run.
+- In that loop, stop the worker when the run has lasted longer than `timeout`, or when no line has arrived for
+  longer than `idle` (count from the start before the first line). To stop: `os.killpg(process.pid,
+  signal.SIGTERM)`; if it has not exited after 5 seconds, `os.killpg(..., signal.SIGKILL)`. Ignore
+  `ProcessLookupError`. Then join the reader and `process.wait()`.
+- `current.json` gets a new key `"stopped_because"`: `null` normally, `"timeout"` or `"idle"` when the watchdog
+  stopped the worker. A stopped run has `"status": "timed_out"` (also after the check), `"exit_code"` is what
+  `process.wait()` returned, and the log keeps every line that arrived.
+- A stopped run is still checked (unless `--no-check`) and `run` returns 1.
+- `delegate status` prints `stopped: idle` or `stopped: timeout` when `"stopped_because"` is set.
+
+**Done when:** `python3 -m unittest tests.test_watchdog -v` passes, and the full suite passes.
+
+---
+
+## Step 5: file checks that work without git
+
+**Files you may edit:** `delegate.py`
+
+**Problem:** `snapshot()` lists files with `git ls-files`. In a folder that is not a git repository that command
+fails without raising, so `files` is empty and the "outside allowed" check silently passes everything.
+
+**Change (in `delegate.py`):**
+- In `snapshot()`, use git as now when `git ls-files -m -o --exclude-standard` exits 0. When it exits with another
+  code, or `git` cannot be started (`OSError`), **walk the root folder** instead: every file (any depth), path
+  relative to the root with `/`, value its sha256. While walking, do not enter folders named `.git`, `.delegate`,
+  `__pycache__`, `node_modules`, `.venv` or `venv`, and skip files that end in `.pyc`. Prune those folders in
+  `os.walk` (edit `dirnames` in place) so they are never read: a big `node_modules` must not slow the snapshot.
+- The snapshot gets a new key `"files_source"`: `"git"` or `"walk"`.
+- The verdict gets `"files_source"` from the **new** snapshot.
+- In the check summary, when `files_source` is `"walk"`, print the line `files: no git repository, walked the
+  folder` (the summary stays at most 12 lines).
+- The comparison itself does not change: in walk mode every file is listed, so a changed file shows a changed hash.
+
+**Done when:** `python3 -m unittest tests.test_nongit -v` passes, and the full suite passes.
+
+---
+
+## Step 6: a diff of every run, and `delegate diff`
+
+**Files you may edit:** `delegate.py`
+
+**Problem:** after a PASS the reviewer still has to work out what the worker changed. `git diff` mixes in Claude's
+own uncommitted edits (the tests, the plan) and misses new files. The run should leave one compact patch.
+
+**Change (in `delegate.py`, standard library only: `difflib`, `shutil`):**
+- **Copies before the run.** Right after `delegate run` writes `before.json`, copy every file the snapshot lists
+  that exists on disk (`files` with a non-null hash, and every path in `tests`) to `runs/<run_id>/before/<path>`.
+  Skip a file larger than 1 MB (1,048,576 bytes). In git mode `files` holds only the changed and untracked
+  files, so this is usually a handful of small files: it must not slow the start of a run.
+- **The patch, at every check** (`perform_check`, so both `run` and `check` write it): for each path in the
+  verdict's `changed_files`, in order:
+  - old text: `runs/<run_id>/before/<path>` if it exists; else, in git mode, the output of
+    `git show HEAD:<path>` when that exits 0 (a tracked file that was clean before the run); else empty (a new file).
+  - new text: the file on disk, or empty if it is gone.
+  - Decode both as UTF-8. If either is not UTF-8, write the line `Binary file <path> changed` instead of a diff.
+  - Otherwise append `difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{path}", tofile=f"b/{path}")`,
+    with `splitlines(keepends=True)`; make sure every diff line ends with `\n`.
+  - Count added and removed lines per path (lines that start with `+` or `-` but not `+++` or `---`).
+- Write the patch to `runs/<run_id>/diff.patch` (an empty file when nothing changed). `PLAN.md` is never in it,
+  because it is never in `changed_files`.
+- The verdict gets `"diff"`: the patch path relative to the root with `/` (for example
+  `.delegate/runs/6-20261204T120000123456/diff.patch`), and `"diff_stat"`: `{path: [added, removed]}` for every
+  path in the patch (binary files: `[0, 0]`).
+- The check summary gets one line: `diff: <that path> (+A -R in N files)`, totals over `diff_stat`. The summary
+  stays at most 12 lines.
+- **`delegate diff STEP [--root DIR]`:** print the `diff.patch` of the latest run of STEP (the same folder
+  `perform_check` picks). No run, or no `diff.patch` in it: print why and return 2. Otherwise return 0.
+
+**Done when:** `python3 -m unittest tests.test_diff -v` passes, and the full suite passes.
+
+---
+
+## Step 7: one-command setup and a version
+
+**Files you may edit:** `delegate.py`
+
+**Problem:** a new user must also create opencode's global rules file by hand (the project `AGENTS.md` points to
+it), and there is no way to see which version is installed.
+
+**Change (in `delegate.py`):**
+- Constant `VERSION = "0.2.0"`. `delegate --version` prints `delegate 0.2.0` and returns 0 (argparse
+  `action="version"` raises `SystemExit`: catch it in `main` and return its code, so `main` still never exits).
+- `delegate init` also installs opencode's global rules **only when the file is missing** (never overwrite):
+  the target is `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is set, else
+  `~/.config/opencode/AGENTS.md`. Its text is `templates/opencode-AGENTS.md` (next to `delegate.py`), copied as is.
+  Create the parent folders. Print `created <full path>` like the other files.
+- `delegate init --no-global` skips that file.
+
+**Done when:** `python3 -m unittest tests.test_setup -v` passes, and the full suite passes.
+
+---
+
+## Step 8: the README for GitHub
+
+**Files you may edit:** `README.md`
+
+**Change:** rewrite `README.md` for people who find the project on GitHub. The project's public name is
+**claude-leash**; the command stays `delegate`; the Claude Code mod is `delegate` in the marketplace
+`claude-delegate`. Keep every fact that is in the current README (commands, settings, troubleshooting), and add
+what Steps 3-7 changed. Plain words, short sentences, no marketing words ("revolutionary", "blazing", "seamless").
+Sections, in this order:
+1. `# claude-leash` and one bold line: **Claude plans. A free model writes the code. A referee makes sure it
+   didn't cheat.** Then 4 badges as plain Markdown images: the GitHub Actions badge
+   `https://github.com/swapnilwaramwar/claude-leash/actions/workflows/tests.yml/badge.svg` (linked to the Actions
+   page), and from shields.io: license MIT, Python 3.10+, "dependencies: none".
+2. **Why** (5-7 lines): frontier-model tokens are expensive; cheap and free models are good at typing code but
+   cut corners (they edit the tests, touch files they should not, skip steps, or hang). claude-leash lets Claude
+   keep the thinking (plan, tests, review) and hands the typing to opencode with a free model, then checks the
+   result with a program, not with trust.
+3. **How it works**: a small ASCII diagram in a code block: Claude writes the PLAN.md step + failing tests →
+   `delegate run N` → opencode (free model) edits → the referee checks → Claude reviews `delegate diff N`.
+4. **What the referee checks** as a table (check, what it catches): tests unchanged (sha256 of every file in
+   `tests/`), only allowed files changed (the step's "Files you may edit" line; works without git too), full suite
+   passes, report written in the Progress log, no plan headings deleted, a watchdog (idle and total time limits),
+   and the `diff.patch` of exactly what the worker changed.
+5. **The live panel**: one paragraph on the Claude Code mod (live log, PASS/FAIL header, one toast, `/delegate`,
+   the edit-size guard that sends edits over 60 lines of code back to the workflow, `big_edit_lines` to change
+   it). Include the image `docs/panel.png` with alt text.
+6. **Quick start**: install opencode (link https://opencode.ai), `git clone https://github.com/swapnilwaramwar/claude-leash`,
+   `ln -s "$PWD/claude-leash/delegate.py" ~/.local/bin/delegate`, `delegate init` in a project, install the mod
+   (in a terminal: `claude plugin marketplace add swapnilwaramwar/claude-leash` then
+   `claude plugin install delegate@claude-delegate`; or the same with `/plugin` inside Claude Code), then a
+   first step.
+7. **Commands**: `init`, `run`, `check`, `diff`, `status`, `--version`, each with a one-line example and the
+   flags (`--root`, `--model`, `--no-check`, `--timeout`, `--idle`, `--json`, `--no-global`).
+8. **Writing a step**: a short example of a `## Step N:` section with its `**Files you may edit:**` line.
+9. **Settings**: `.delegate/config.json` keys (`model`, `test_command`, `timeout_seconds`, `idle_seconds`,
+   `big_edit_lines`), `DELEGATE_MODEL`, `DELEGATE_OPENCODE`, `DELEGATE_HOME`.
+10. **The `.delegate/` folder** layout (as now, plus `before/` and `diff.patch`).
+11. **Speed**: the referee adds no waiting to a run: the watchdog only acts on a stuck worker, the snapshot uses
+    `git ls-files` (or a folder walk that skips `node_modules`, `.venv` and similar), and the diff only copies the
+    files that were already changed before the run.
+12. **Troubleshooting** (keep the current entries; add "the run stopped: idle" → raise `idle_seconds` or `--idle`).
+13. **Status and roadmap**: v0.2, link to `FEATURES_PLAN.md`. **Contributing**: issues and pull requests welcome;
+    run `python3 -m unittest discover -s tests` and `claude plugin test mod`. **License**: MIT, see `LICENSE`.
+
+**Done when:** the full suite passes, and Claude's review of the text.
+
+---
+
+## Progress log
+
+<!-- opencode adds one report per step here, after the last ### report. -->
+
+### Step 1: the `delegate.py` program: DONE
+- Changed: `delegate.py`: new file with `init`/`run`/`check`/`status`, snapshots, live ANSI-stripped logging, suite parsing, and progress-report checks.
+- Step tests: 21 passed / 0 failed   Full suite: 21 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: `run_id` uses second precision, so two runs in the same second reuse the same `runs/<run_id>/` folder.
+
+### Step 2: README: DONE
+- Changed: `README.md`: new file covering what it is, install, the daily workflow, every subcommand with examples, the `.delegate/` layout, settings, and troubleshooting.
+- Step tests: none (Step 2 has no test file)   Full suite: 23 passed / 0 failed
+- Not done or unsure: PLAN.md has no "Install the mod" section yet, so the README describes installing the `mod/` plugin in general terms instead of quoting it.
+- Reviewer should look at: the "Install the mod" wording, since the section the step points to is not written yet.
+
+### Review (Claude, after Steps 1-2): DONE
+- Step 1 (`delegate.py`) passed review: 21/21 at first, standard library only, log flushed per line, `sys.exit` only at the bottom.
+- Added (Claude): `~/.delegate/latest.json` pointer written by `run` (`DELEGATE_HOME` overrides; tests use a temporary folder), so the panel follows runs in any project. Test: `test_latest_run_pointer_for_the_panel`.
+- Bug found by the first real run: opencode reads its project from `PWD`, which still named the caller's folder, so Step 2 ran in another project and added a stray report there (removed; backup kept). `delegate check` caught it (`report found: False`). Fix: `run` passes `PWD=<root>`. Test: `test_opencode_sees_the_project_as_its_folder`. Suite: 23/23.
+- Step 2 (README) re-run through `delegate`: check PASS. Claude added the real mod install commands and the `latest.json` / `PWD` notes.
+- Installed: `~/.local/bin/delegate` links to `delegate.py`; mod installed with `claude plugin install delegate@claude-delegate` (user scope, read from `mod/`).
+
+### Step 3: a unique folder for every run: DONE
+- Changed: `delegate.py`: added `new_run_dir(root, step)` (microsecond run_id, `-2`/`-3` suffix on collision, `mkdir(exist_ok=False)`) and `cmd_run` now uses it.
+- Changed: `README.md`: updated the `run_id` format to microseconds with example `2-20261204T120000123456` and a sentence on the `-2` suffix.
+- Step tests: 5 passed / 0 failed   Full suite: 28 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: the suffix loop in `new_run_dir`, since `perform_check` relies on `-2` sorting after the base name.
+
+### Step 4: a watchdog for the worker: DONE
+- Changed: `delegate.py`: added `DEFAULT_TIMEOUT_SECONDS`/`DEFAULT_IDLE_SECONDS`, the unattended `PROMPT`, timeout/idle resolution, init config keys, a reader thread with a timeout/idle watchdog that kills the process group, `stopped_because` state and `timed_out` status, and the `status` stopped line.
+- Step tests: 9 passed / 0 failed   Full suite: 37 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: the main-thread watchdog loop and the SIGTERM/SIGKILL stop path, since that is where a normal run could be slowed down or a hang missed.
+
+### Step 5: file checks that work without git: DONE
+- Changed: `delegate.py`: `snapshot()` now falls back to `walk_files()` when git exits non-zero or cannot start, pruning heavy folders and `.pyc` files, and records `files_source` (`git`/`walk`).
+- Changed: `delegate.py`: the verdict carries `files_source` and the check summary prints the walked-folder line.
+- Step tests: 6 passed / 0 failed   Full suite: 44 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: the git fallback condition (non-zero exit or `OSError`) and the `os.walk` pruning, since that decides whether a non-git folder is actually scanned.
+
+### Review (Claude, after Steps 3-5): DONE
+- Step 3 (`run_id`): PASS, diff identical in logic to Claude's reference fix. This run also confirmed the panel live in a fresh session: log stream, header, one toast.
+- Step 4 (watchdog): PASS 37/37. Claude fixed two edge cases the tests missed and added a test: a worker that closes its output but keeps running (now stopped after the idle time), and an unbounded `reader.join()` after a kill. Suite 38/38, still ~13 s.
+- Step 5 (non-git): PASS 44/44.
+- Mod (Claude): the guard now covers only files inside the session's project (it had blocked test files Claude wrote in a scratch folder), skips `tests/`, `__tests__/`, `spec/` and `.delegate/`, and reads `big_edit_lines` from `.delegate/config.json`; the panel prefers the session's own project over `~/.delegate/latest.json`; `timed_out` runs are red and get one toast "stopped (idle|timeout)"; a toast is claimed before any await, so overlapping polls cannot toast twice. First mod tests: `mod/hooks/register.test.tsx`, 9/9 with `claude plugin test mod`.
+
+### Step 6: a diff of every run, and `delegate diff`: DONE
+- Changed: `delegate.py`: added `difflib`; `copy_before_files` copies the snapshot's files and tests into `runs/<run_id>/before/` (skipping >1 MB); `build_patch` writes `diff.patch` with unified diffs and `diff_stat`; the verdict gets `diff`/`diff_stat` and the summary prints the diff line.
+- Changed: `delegate.py`: added `latest_run_dir` (shared by `perform_check` and the new `cmd_diff`) and the `delegate diff STEP` subcommand.
+- Step tests: 10 passed / 0 failed   Full suite: 54 passed / 0 failed
+- Not done or unsure: none
+- Reviewer should look at: the old-text fallback in `build_patch` (before copy first, then `git show HEAD:<path>` in git mode, else empty) and the UTF-8 binary path, since those decide what the patch compares against.
+
+### Step 7: one-command setup and a version: DONE (report written by Claude)
+- Changed: `delegate.py`: `VERSION = "0.2.0"` and `--version`; `init` installs opencode's global rules from `templates/opencode-AGENTS.md` only when missing (`$XDG_CONFIG_HOME` or `~/.config`), `--no-global` skips it; `parse_args` exits are caught so `main` never exits.
+- Step tests: 6 passed / 0 failed   Full suite: 60 passed / 0 failed
+- Not done or unsure: opencode made every edit in its first 44 seconds, then printed nothing for 10 minutes. The new watchdog stopped it (`timed_out`, `stopped_because: idle`) before it wrote this report. Claude reviewed `delegate diff 7` (first real use of Steps 4 and 6): the patch matches the spec.
+- Reviewer should look at: nothing open.
+
+### Step 8: the README for GitHub: DONE (written by Claude)
+- opencode could not do this step: the run printed only its header and then nothing for 10 minutes, and the watchdog stopped it (`stopped_because: idle`). `opencode run --print-logs` showed the cause: `Free usage limit reached` (and `Your balance is empty` for the paid fallback). opencode does not exit on this error; it waits forever with no output. Other free models failed the same way.
+- Claude wrote `README.md` from the Step 8 spec, keeping every fact of the old README and adding Steps 3-7.
+- Full suite: 60 passed / 0 failed. Mod tests: 9/9.
+- Follow-up: fail fast on provider errors instead of waiting for the idle limit (FEATURES_PLAN.md, v0.3 item 0).
+

@@ -1,0 +1,744 @@
+#!/usr/bin/env python3
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+VERSION = "0.2.0"
+DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
+DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]
+DEFAULT_TIMEOUT_SECONDS = 1800
+DEFAULT_IDLE_SECONDS = 600
+PROMPT = (
+    "Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log "
+    "and stop. You run unattended: never ask a question or wait for an answer."
+)
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2))
+
+
+def load_config(root):
+    path = Path(root) / ".delegate" / "config.json"
+    if path.exists():
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+    return {}
+
+
+def resolve_model(root, flag):
+    if flag:
+        return flag
+    env = os.environ.get("DELEGATE_MODEL")
+    if env:
+        return env
+    return load_config(root).get("model", DEFAULT_MODEL)
+
+
+def resolve_test_command(root):
+    command = load_config(root).get("test_command")
+    if command:
+        return command
+    return list(DEFAULT_TEST_COMMAND)
+
+
+def resolve_timeout(root, flag):
+    if flag is not None:
+        return flag
+    value = load_config(root).get("timeout_seconds")
+    if value is not None:
+        return float(value)
+    return DEFAULT_TIMEOUT_SECONDS
+
+
+def resolve_idle(root, flag):
+    if flag is not None:
+        return flag
+    value = load_config(root).get("idle_seconds")
+    if value is not None:
+        return float(value)
+    return DEFAULT_IDLE_SECONDS
+
+
+def find_opencode():
+    env = os.environ.get("DELEGATE_OPENCODE")
+    if env:
+        return env
+    found = shutil.which("opencode")
+    if found:
+        return found
+    return str(Path.home() / ".opencode" / "bin" / "opencode")
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def walk_files(root):
+    files = {}
+    skip_dirs = {".git", ".delegate", "__pycache__", "node_modules", ".venv", "venv"}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+        for name in filenames:
+            if name.endswith(".pyc"):
+                continue
+            path = Path(dirpath) / name
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            files[rel] = sha256_file(path)
+    return files
+
+
+def snapshot(root):
+    root = Path(root)
+    tests = {}
+    tests_dir = root / "tests"
+    if tests_dir.exists():
+        for path in sorted(tests_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            if "__pycache__" in path.parts or path.suffix == ".pyc":
+                continue
+            rel = path.relative_to(root).as_posix()
+            tests[rel] = sha256_file(path)
+
+    files = {}
+    files_source = "git"
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-m", "-o", "--exclude-standard"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        result = None
+    if result is not None and result.returncode == 0:
+        for line in result.stdout.splitlines():
+            rel = line.strip()
+            if not rel:
+                continue
+            if rel == ".delegate" or rel.startswith(".delegate/"):
+                continue
+            path = root / rel
+            files[rel] = sha256_file(path) if path.is_file() else None
+    else:
+        files_source = "walk"
+        files = walk_files(root)
+
+    headings = []
+    plan = root / "PLAN.md"
+    if plan.exists():
+        for line in plan.read_text().splitlines():
+            if line.startswith("#"):
+                headings.append(line)
+
+    return {"tests": tests, "files": files, "files_source": files_source, "headings": headings}
+
+
+def copy_before_files(root, run_dir, snap):
+    root = Path(root)
+    before_dir = run_dir / "before"
+    paths = {p for p, h in snap.get("files", {}).items() if h is not None}
+    paths.update(snap.get("tests", {}))
+    for rel in sorted(paths):
+        source = root / rel
+        if not source.is_file():
+            continue
+        try:
+            if source.stat().st_size > 1048576:
+                continue
+        except OSError:
+            continue
+        dest = before_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+
+
+def allowed_files(root, step):
+    plan = Path(root) / "PLAN.md"
+    if not plan.exists():
+        return None
+    lines = plan.read_text().splitlines()
+    start = None
+    for index, line in enumerate(lines):
+        if line.startswith(f"## Step {step}:"):
+            start = index
+            break
+    if start is None:
+        return None
+    section = []
+    for line in lines[start + 1:]:
+        if line.startswith("## ") or line.startswith("# "):
+            break
+        section.append(line)
+    for line in section:
+        if "Files you may edit" in line:
+            return re.findall(r"`([^`]*)`", line)
+    return None
+
+
+def report_found(root, step):
+    plan = Path(root) / "PLAN.md"
+    if not plan.exists():
+        return False
+    lines = plan.read_text().splitlines()
+    try:
+        start = next(i for i, line in enumerate(lines) if line.startswith("## Progress log"))
+    except StopIteration:
+        return False
+    for line in lines[start + 1:]:
+        if line.startswith("# ") or line.startswith("## "):
+            break
+        if line.startswith(f"### Step {step}"):
+            return True
+    return False
+
+
+def run_suite(root):
+    command = resolve_test_command(root)
+    try:
+        result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=900)
+        output = (result.stdout or "") + (result.stderr or "")
+        passed = result.returncode == 0
+        code = result.returncode
+    except subprocess.TimeoutExpired:
+        output = ""
+        passed = False
+        code = None
+
+    matches = re.findall(r"Ran (\d+) tests?", output)
+    ran = int(matches[-1]) if matches else None
+    summary = None
+    for line in output.splitlines():
+        text = line.strip()
+        if text == "OK" or text.startswith("FAILED"):
+            summary = text
+    if summary is None:
+        summary = f"exit code {code}"
+    return {"passed": passed, "ran": ran, "summary": summary}
+
+
+def compute_verdict(root, step, old, new):
+    old_tests = old.get("tests", {})
+    new_tests = new.get("tests", {})
+    tests_changed = sorted(p for p in old_tests if p in new_tests and old_tests[p] != new_tests[p])
+    tests_added = sorted(p for p in new_tests if p not in old_tests)
+    tests_removed = sorted(p for p in old_tests if p not in new_tests)
+    tests_unchanged = not (tests_changed or tests_added or tests_removed)
+
+    old_files = old.get("files", {})
+    new_files = new.get("files", {})
+    sentinel = object()
+    changed = set()
+    for path in set(old_files) | set(new_files):
+        if old_files.get(path, sentinel) != new_files.get(path, sentinel):
+            changed.add(path)
+    changed.update(tests_changed)
+    changed.update(tests_added)
+    changed.update(tests_removed)
+    changed_files = sorted(
+        p for p in changed if p != "PLAN.md" and not p.startswith(".delegate/")
+    )
+
+    allowed = allowed_files(root, step)
+    if allowed is None:
+        outside_allowed = []
+    else:
+        outside_allowed = sorted(
+            p for p in changed_files if p not in allowed and not p.startswith("tests/")
+        )
+
+    suite = run_suite(root)
+
+    found = report_found(root, step)
+
+    new_headings = new.get("headings", [])
+    headings_removed = [h for h in old.get("headings", []) if h not in new_headings]
+
+    passed = (
+        tests_unchanged
+        and not outside_allowed
+        and suite["passed"]
+        and found
+        and not headings_removed
+    )
+
+    return {
+        "step": step,
+        "tests_changed": tests_changed,
+        "tests_added": tests_added,
+        "tests_removed": tests_removed,
+        "tests_unchanged": tests_unchanged,
+        "changed_files": changed_files,
+        "allowed": allowed,
+        "outside_allowed": outside_allowed,
+        "suite": suite,
+        "report_found": found,
+        "headings_removed": headings_removed,
+        "files_source": new.get("files_source"),
+        "passed": passed,
+    }
+
+
+def build_patch(root, run_dir, old, verdict):
+    root = Path(root)
+    patch_lines = []
+    diff_stat = {}
+    for rel in verdict["changed_files"]:
+        before = run_dir / "before" / rel
+        if before.exists():
+            old_bytes = before.read_bytes()
+        else:
+            old_bytes = b""
+            if old.get("files_source") == "git":
+                try:
+                    result = subprocess.run(
+                        ["git", "show", f"HEAD:{rel}"],
+                        cwd=root,
+                        capture_output=True,
+                    )
+                except OSError:
+                    result = None
+                if result is not None and result.returncode == 0:
+                    old_bytes = result.stdout
+
+        target = root / rel
+        new_bytes = target.read_bytes() if target.is_file() else b""
+
+        try:
+            old_text = old_bytes.decode("utf-8")
+            new_text = new_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            patch_lines.append(f"Binary file {rel} changed\n")
+            diff_stat[rel] = [0, 0]
+            continue
+
+        added = 0
+        removed = 0
+        for line in difflib.unified_diff(
+            old_text.splitlines(keepends=True),
+            new_text.splitlines(keepends=True),
+            fromfile=f"a/{rel}",
+            tofile=f"b/{rel}",
+        ):
+            if not line.endswith("\n"):
+                line += "\n"
+            patch_lines.append(line)
+            if line.startswith("+") and not line.startswith("+++"):
+                added += 1
+            elif line.startswith("-") and not line.startswith("---"):
+                removed += 1
+        diff_stat[rel] = [added, removed]
+
+    patch_path = run_dir / "diff.patch"
+    patch_path.write_text("".join(patch_lines))
+    return patch_path.relative_to(root).as_posix(), diff_stat
+
+
+def print_summary(step, verdict):
+    print(f"Step {step} check: {'PASS' if verdict['passed'] else 'FAIL'}")
+    print(f"tests unchanged: {verdict['tests_unchanged']}")
+    print(f"changed files: {', '.join(verdict['changed_files']) or 'none'}")
+    print(f"outside allowed: {', '.join(verdict['outside_allowed']) or 'none'}")
+    suite = verdict["suite"]
+    if suite["ran"] is not None:
+        print(f"suite: {suite['summary']} ({suite['ran']} tests)")
+    else:
+        print(f"suite: {suite['summary']}")
+    print(f"report found: {verdict['report_found']}")
+    print(f"headings removed: {', '.join(verdict['headings_removed']) or 'none'}")
+    if verdict.get("files_source") == "walk":
+        print("files: no git repository, walked the folder")
+    stats = verdict.get("diff_stat", {})
+    added = sum(pair[0] for pair in stats.values())
+    removed = sum(pair[1] for pair in stats.values())
+    print(f"diff: {verdict.get('diff')} (+{added} -{removed} in {len(stats)} files)")
+
+
+def latest_run_dir(root, step):
+    runs_dir = Path(root) / ".delegate" / "runs"
+    candidates = []
+    if runs_dir.exists():
+        for path in runs_dir.iterdir():
+            if path.is_dir() and path.name.startswith(f"{step}-"):
+                candidates.append(path)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.name)
+
+
+def perform_check(root, step):
+    root = Path(root)
+    run_dir = latest_run_dir(root, step)
+    if run_dir is None:
+        print(f"No run found for Step {step}")
+        return 2, None, None
+
+    before_path = run_dir / "before.json"
+    if not before_path.exists():
+        print(f"No before.json for Step {step}")
+        return 2, None, None
+
+    old = json.loads(before_path.read_text())
+    new = snapshot(root)
+    verdict = compute_verdict(root, step, old, new)
+    diff_rel, diff_stat = build_patch(root, run_dir, old, verdict)
+    verdict["diff"] = diff_rel
+    verdict["diff_stat"] = diff_stat
+    write_json(run_dir / "check.json", verdict)
+
+    current_path = root / ".delegate" / "current.json"
+    if current_path.exists():
+        try:
+            current = json.loads(current_path.read_text())
+        except (OSError, ValueError):
+            current = {}
+        if current.get("run_id") == run_dir.name:
+            current["check"] = verdict
+            write_json(current_path, current)
+
+    print_summary(step, verdict)
+    return (0 if verdict["passed"] else 1), verdict, run_dir.name
+
+
+def cmd_init(args):
+    root = Path(args.root)
+    root.mkdir(parents=True, exist_ok=True)
+    template_dir = Path(__file__).resolve().parent / "templates"
+    created = []
+
+    agents = root / "AGENTS.md"
+    if not agents.exists():
+        text = (template_dir / "AGENTS.md").read_text()
+        text = text.replace("{test_command}", " ".join(DEFAULT_TEST_COMMAND))
+        agents.write_text(text)
+        created.append("AGENTS.md")
+
+    plan = root / "PLAN.md"
+    if not plan.exists():
+        plan.write_text((template_dir / "PLAN.md").read_text())
+        created.append("PLAN.md")
+
+    config = root / ".delegate" / "config.json"
+    if not config.exists():
+        write_json(
+            config,
+            {
+                "model": DEFAULT_MODEL,
+                "test_command": DEFAULT_TEST_COMMAND,
+                "timeout_seconds": DEFAULT_TIMEOUT_SECONDS,
+                "idle_seconds": DEFAULT_IDLE_SECONDS,
+            },
+        )
+        created.append(".delegate/config.json")
+
+    gitignore = root / ".gitignore"
+    existing = gitignore.read_text().splitlines() if gitignore.exists() else []
+    if ".delegate/" not in existing:
+        with open(gitignore, "a", encoding="utf-8") as handle:
+            if gitignore.exists() and gitignore.stat().st_size > 0 and not gitignore.read_text().endswith("\n"):
+                handle.write("\n")
+            handle.write(".delegate/\n")
+        created.append(".gitignore")
+
+    if not args.no_global:
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        if xdg:
+            global_rules = Path(xdg) / "opencode" / "AGENTS.md"
+        else:
+            global_rules = Path.home() / ".config" / "opencode" / "AGENTS.md"
+        if not global_rules.exists():
+            global_rules.parent.mkdir(parents=True, exist_ok=True)
+            global_rules.write_text((template_dir / "opencode-AGENTS.md").read_text())
+            created.append(str(global_rules))
+
+    for name in created:
+        print(f"created {name}")
+    return 0
+
+
+def new_run_dir(root, step):
+    root = Path(root)
+    runs_dir = root / ".delegate" / "runs"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    run_id = f"{step}-{stamp}"
+    run_dir = runs_dir / run_id
+    suffix = 2
+    while run_dir.exists():
+        run_id = f"{step}-{stamp}-{suffix}"
+        run_dir = runs_dir / run_id
+        suffix += 1
+    run_dir.mkdir(parents=True, exist_ok=False)
+    return run_id, run_dir
+
+
+def cmd_run(args):
+    root = Path(args.root)
+    step = args.step
+    plan = root / "PLAN.md"
+    if not plan.exists() or not any(
+        line.startswith(f"## Step {step}:") for line in plan.read_text().splitlines()
+    ):
+        print(f"No '## Step {step}:' in PLAN.md")
+        return 2
+
+    current_path = root / ".delegate" / "current.json"
+    if current_path.exists():
+        try:
+            current = json.loads(current_path.read_text())
+        except (OSError, ValueError):
+            current = {}
+        if current.get("status") == "running":
+            pid = current.get("pid")
+            if isinstance(pid, int) and pid_alive(pid):
+                print(f"A run is already in progress (pid {pid})")
+                return 2
+
+    model = resolve_model(root, args.model)
+    timeout = resolve_timeout(root, args.timeout)
+    idle = resolve_idle(root, args.idle)
+    run_id, run_dir = new_run_dir(root, step)
+
+    before = snapshot(root)
+    write_json(run_dir / "before.json", before)
+    copy_before_files(root, run_dir, before)
+
+    log_rel = (Path(".delegate") / "runs" / run_id / "opencode.log").as_posix()
+    state = {
+        "step": step,
+        "run_id": run_id,
+        "status": "running",
+        "model": model,
+        "started": now_iso(),
+        "ended": None,
+        "exit_code": None,
+        "pid": os.getpid(),
+        "log": log_rel,
+        "check": None,
+        "stopped_because": None,
+    }
+    write_json(current_path, state)
+    # The Claude Code panel follows the latest run in any project through this pointer.
+    pointer = Path(os.environ.get("DELEGATE_HOME") or Path.home() / ".delegate") / "latest.json"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    write_json(pointer, {"root": str(root.resolve()), "run_id": run_id, "started": state["started"]})
+
+    command = [
+        find_opencode(),
+        "run",
+        "-m",
+        model,
+        "--title",
+        f"Step {step}",
+        PROMPT.format(step=step),
+    ]
+
+    log_path = run_dir / "opencode.log"
+    stopped_because = None
+    with open(log_path, "w", encoding="utf-8") as log_handle:
+        # opencode reads its project folder from PWD, which still names the caller's folder after a cwd change.
+        process = subprocess.Popen(
+            command,
+            cwd=root,
+            env={**os.environ, "PWD": str(root.resolve())},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+        started = time.monotonic()
+        last_line = [started]
+
+        def read_output():
+            if process.stdout is None:
+                return
+            with process.stdout:
+                for line in process.stdout:
+                    last_line[0] = time.monotonic()
+                    clean = ANSI.sub("", line)
+                    log_handle.write(clean)
+                    log_handle.flush()
+                    sys.stdout.write(clean)
+                    sys.stdout.flush()
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+
+        while reader.is_alive():
+            reader.join(timeout=0.2)
+            if not reader.is_alive():
+                break
+            now = time.monotonic()
+            if now - started > timeout:
+                stopped_because = "timeout"
+                break
+            if now - last_line[0] > idle:
+                stopped_because = "idle"
+                break
+
+        if stopped_because is None:
+            # opencode can close its output and still not exit: give it the idle time, then stop it.
+            remaining = max(0.0, min(idle, timeout - (time.monotonic() - started)))
+            try:
+                process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                stopped_because = "idle"
+
+        if stopped_because is not None:
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            reader.join(timeout=5)
+        exit_code = process.wait()
+
+    state["ended"] = now_iso()
+    state["exit_code"] = exit_code
+    state["stopped_because"] = stopped_because
+    if stopped_because is not None:
+        state["status"] = "timed_out"
+    else:
+        state["status"] = "finished" if exit_code == 0 else "failed"
+    write_json(current_path, state)
+
+    passed = True
+    if not args.no_check:
+        _, verdict, _ = perform_check(root, step)
+        state["check"] = verdict
+        if stopped_because is not None:
+            state["status"] = "timed_out"
+        elif exit_code == 0:
+            state["status"] = "checked"
+        write_json(current_path, state)
+        passed = bool(verdict and verdict["passed"])
+
+    return 0 if exit_code == 0 and passed and stopped_because is None else 1
+
+
+def cmd_check(args):
+    code, _, _ = perform_check(Path(args.root), args.step)
+    return code
+
+
+def cmd_diff(args):
+    root = Path(args.root)
+    run_dir = latest_run_dir(root, args.step)
+    if run_dir is None:
+        print(f"No run found for Step {args.step}")
+        return 2
+    patch = run_dir / "diff.patch"
+    if not patch.exists():
+        print(f"No diff.patch for Step {args.step}")
+        return 2
+    sys.stdout.write(patch.read_text())
+    return 0
+
+
+def cmd_status(args):
+    root = Path(args.root)
+    path = root / ".delegate" / "current.json"
+    if not path.exists():
+        print("no runs yet")
+        return 0
+    data = json.loads(path.read_text())
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    print(f"step: {data.get('step')}")
+    print(f"status: {data.get('status')}")
+    print(f"model: {data.get('model')}")
+    print(f"started: {data.get('started')}")
+    print(f"ended: {data.get('ended')}")
+    stopped = data.get("stopped_because")
+    if stopped:
+        print(f"stopped: {stopped}")
+    check = data.get("check")
+    if check is not None:
+        print(f"check: {'PASS' if check.get('passed') else 'FAIL'}")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="delegate")
+    parser.add_argument("--version", action="version", version=f"delegate {VERSION}")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    init_parser = subparsers.add_parser("init")
+    init_parser.add_argument("--no-global", action="store_true")
+    init_parser.add_argument("--root", default=".")
+    init_parser.set_defaults(func=cmd_init)
+
+    run_parser = subparsers.add_parser("run")
+    run_parser.add_argument("step")
+    run_parser.add_argument("--model")
+    run_parser.add_argument("--timeout", type=float)
+    run_parser.add_argument("--idle", type=float)
+    run_parser.add_argument("--no-check", action="store_true")
+    run_parser.add_argument("--root", default=".")
+    run_parser.set_defaults(func=cmd_run)
+
+    check_parser = subparsers.add_parser("check")
+    check_parser.add_argument("step")
+    check_parser.add_argument("--root", default=".")
+    check_parser.set_defaults(func=cmd_check)
+
+    diff_parser = subparsers.add_parser("diff")
+    diff_parser.add_argument("step")
+    diff_parser.add_argument("--root", default=".")
+    diff_parser.set_defaults(func=cmd_diff)
+
+    status_parser = subparsers.add_parser("status")
+    status_parser.add_argument("--json", action="store_true")
+    status_parser.add_argument("--root", default=".")
+    status_parser.set_defaults(func=cmd_status)
+
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return exc.code if isinstance(exc.code, int) else 1
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

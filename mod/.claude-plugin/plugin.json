@@ -1,0 +1,8 @@
+{
+  "name": "delegate",
+  "version": "0.2.0",
+  "description": "Claude plans and reviews, opencode codes: a live panel for delegate runs, a /delegate command and a standing workflow.",
+  "types": "./types/index.d.ts",
+  "homepage": "https://github.com/swapnilwaramwar/claude-leash",
+  "license": "MIT"
+}
