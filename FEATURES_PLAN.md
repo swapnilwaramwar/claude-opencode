@@ -65,7 +65,7 @@ Rules that follow from it:
 - **Speed:** zero on a working model. It saves the time a person needs to notice and restart.
 - **Tests:** a fake that fails for model A and works for model B; no fallback when files changed.
 
-### 3. Scoped handoff: send the step, not the whole plan
+### 3. Scoped handoff: send the step, not the whole plan: DONE in Step 11
 - **Why:** cheap models spend several turns reading a long `PLAN.md` full of finished steps.
 - **What:** put the text of `## Step N` in the prompt itself, and attach the files the step lists with
   `opencode run --file <path>` (missing files are skipped). The worker still appends its report to `PLAN.md`.

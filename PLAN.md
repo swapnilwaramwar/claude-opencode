@@ -395,6 +395,32 @@ to say so. The worker can fix that itself if it gets the failing lines back, in 
 
 ---
 
+## Step 11: scoped handoff: send the step, not the whole plan
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** cheap models spend several turns reading a long `PLAN.md` full of finished steps before they start.
+
+**Change (in `delegate.py`, standard library only):**
+- New function `step_text(root, step)`: the lines of `## Step <step>:` up to (not including) the next line that
+  starts with `## ` or `# `, joined with `\n` and stripped of blank lines at both ends; `None` when there is no
+  such step. `allowed_files` keeps its behaviour (it may use `step_text`).
+- `PROMPT` becomes: `"Read AGENTS.md. Do Step {step} only: its text is below, so do not read the other steps of
+  PLAN.md. When done, append your report to the Progress log of PLAN.md and stop. You run unattended: never ask
+  a question or wait for an answer.\n\n{step_text}"`. It still contains `Do Step {step} only`.
+- The opencode command attaches every file of the step's "Files you may edit" list that exists as a file:
+  `"--file", <path>` pairs, in the list's order, placed **after the prompt and before** `"--print-logs"` (so the
+  command still starts with `run -m <model> --title "Step N" <prompt>` and ends with
+  `--print-logs --log-level ERROR`). Missing files, folders and paths outside the root are skipped. No list
+  means no `--file`. At most 10 files and none over 200 KB (skipped), so the prompt never explodes.
+- The retry command (Step 10) gets no `--file`: the session already has them.
+- **Speed:** a few stat calls; the prompt is built once per run.
+- `README.md`: one sentence in "How it works": the worker gets only its step's text and the files it may edit.
+
+**Done when:** `python3 -m unittest tests.test_scoped -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -480,3 +506,10 @@ to say so. The worker can fix that itself if it gets the failing lines back, in 
 - Design note: the session id comes from `opencode session list --format json` (newest session of this folder, title "Step N", created since the run started), not from `--format json` events, so the log the panel shows stays plain text.
 - Step tests: 19 passed / 0 failed   Full suite: 93 passed / 0 failed (22.6 s: over the 20 s budget, which was already at ~20 s before this step).
 - Not done or unsure: no real opencode run of a retry yet (the OpenRouter free quota is out for today). Follow-up: bring the suite back under 20 s.
+
+### Step 11: scoped handoff: DONE
+- Changed: `delegate.py`: new `step_text` and `attach_args`, `allowed_files` now uses `step_text`, `PROMPT` carries the step text, `--file` pairs added on attempt 1 only. `README.md`: one sentence in "How it works".
+- Step tests: 7 passed / 0 failed   Full suite: 100 passed / 0 failed
+- Not done or unsure: no real opencode run; `--file` placement after the prompt is only tested with the fake script.
+- Reviewer should look at: the retry command (attempt > 1) gets no `--file`; a step with a missing PLAN section gives an empty step text in the prompt.
+- Review (Claude): opencode and OpenRouter free quotas were both out, so a Sonnet subagent wrote this step from the spec. Claude checked the diff and confirmed with the real opencode 1.19.3 that `<prompt> --file a --file b --print-logs` parses as one message plus two files, and that opencode refuses to start (`Error: File not found`) on a missing file, which is why missing files are skipped. Not measured yet: turns and time before and after on real steps (needs quota).

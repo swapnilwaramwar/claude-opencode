@@ -32,9 +32,12 @@ PROVIDER_ERRORS = [
     "0 endpoints out of",  # OpenRouter: its privacy or guardrail settings removed every endpoint of the model
 ]
 PROMPT = (
-    "Read AGENTS.md and PLAN.md. Do Step {step} only, then append your report to the Progress log "
-    "and stop. You run unattended: never ask a question or wait for an answer."
+    "Read AGENTS.md. Do Step {step} only: its text is below, so do not read the other steps of PLAN.md. "
+    "When done, append your report to the Progress log of PLAN.md and stop. You run unattended: never ask "
+    "a question or wait for an answer.\n\n{step_text}"
 )
+MAX_ATTACHED_FILES = 10
+MAX_ATTACHED_BYTES = 200_000
 RETRY_PROMPT = (
     "The check of Step {step} failed. Fix only what is listed below, make sure your report for Step {step} is in "
     "the Progress log of PLAN.md, and stop. Never edit tests/ or files outside the step's list. You run unattended: "
@@ -306,7 +309,7 @@ def copy_before_files(root, run_dir, snap):
         shutil.copyfile(source, dest)
 
 
-def allowed_files(root, step):
+def step_text(root, step):
     plan = Path(root) / "PLAN.md"
     if not plan.exists():
         return None
@@ -318,15 +321,44 @@ def allowed_files(root, step):
             break
     if start is None:
         return None
-    section = []
+    section = [lines[start]]
     for line in lines[start + 1:]:
         if line.startswith("## ") or line.startswith("# "):
             break
         section.append(line)
-    for line in section:
+    return "\n".join(section).strip("\n")
+
+
+def allowed_files(root, step):
+    text = step_text(root, step)
+    if text is None:
+        return None
+    for line in text.splitlines()[1:]:
         if "Files you may edit" in line:
             return re.findall(r"`([^`]*)`", line)
     return None
+
+
+def attach_args(root, step):
+    """--file pairs for the existing files of the step's list: inside root, small, at most 10."""
+    paths = allowed_files(root, step) or []
+    root_resolved = Path(root).resolve()
+    args = []
+    count = 0
+    for path in paths:
+        if count >= MAX_ATTACHED_FILES:
+            break
+        try:
+            full = (Path(root) / path).resolve()
+            if not full.is_relative_to(root_resolved) or not full.is_file():
+                continue
+            if full.stat().st_size > MAX_ATTACHED_BYTES:
+                continue
+        except (OSError, ValueError):
+            continue
+        args.extend(["--file", path])
+        count += 1
+    return args
 
 
 def report_found(root, step):
@@ -778,7 +810,7 @@ def cmd_run(args):
 
             # Determine the prompt to use
             if attempt == 1:
-                prompt = PROMPT.format(step=step)
+                prompt = PROMPT.format(step=step, step_text=step_text(root, step) or "")
             else:
                 # Build retry prompt
                 prev_failed = state["attempts"][-1]["failed"]
@@ -808,7 +840,10 @@ def cmd_run(args):
                 command = [find_opencode(), "run", "-m", current_model, "--title", f"Step {step}"]
                 if session_id:
                     command.extend(["--session", session_id])
-                command.extend([prompt, "--print-logs", "--log-level", "ERROR"])
+                command.append(prompt)
+                if attempt == 1:
+                    command.extend(attach_args(root, step))
+                command.extend(["--print-logs", "--log-level", "ERROR"])
 
                 exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle)
                 state["provider_error"] = provider_error

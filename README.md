@@ -19,6 +19,8 @@ trust what the worker says it did.
 
 ## How it works
 
+The worker gets only its step's text and the files it may edit, not the whole plan.
+
 ```
  Claude                          delegate (the referee)                 opencode + free model
  ──────                          ──────────────────────                 ─────────────────────
@@ -267,8 +269,8 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.2.1 plus auto-retry (v0.3 work in progress). The next features (scoped handoff, `delegate cancel` and `delegate revert`, other
-languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
+This is v0.2.1 plus two v0.3 features: auto-retry and scoped handoff. The next features (`delegate cancel` and
+`delegate revert`, other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
 under one rule: nothing may slow down the normal path.
 
 claude-opencode was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and
