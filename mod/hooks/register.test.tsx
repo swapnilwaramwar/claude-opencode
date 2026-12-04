@@ -263,3 +263,22 @@ test('a run without usage shows only its time', async ($, on) => {
   await ui.unmount()
 })
 
+const SMALL = Array.from({ length: 50 }, (_, index) => `line ${index}`).join('\n')
+
+test('small edits to one file that add up past the total are sent back', async ($, on) => {
+  engine(on, {}, DELEGATE_PROJECT)
+  const edit = (path: string) => $.tool.call({ tool: 'Edit', file_path: path, old_string: 'x', new_string: SMALL } as never)
+  for (let round = 0; round < 3; round++) expect(denied(await edit(`${ROOT}/src/app.py`))).toBe(false)
+  expect(denied(await edit(`${ROOT}/src/app.py`))).toBe(true)
+  expect(denied(await edit(`${ROOT}/src/other.py`))).toBe(false)
+})
+
+test('big_edit_total_lines sets the total, and pause turns the count off', async ($, on) => {
+  engine(on, { [`${ROOT}/.delegate/config.json`]: JSON.stringify({ big_edit_total_lines: 60 }) }, DELEGATE_PROJECT)
+  const edit = () => $.tool.call({ tool: 'Edit', file_path: `${ROOT}/src/app.py`, old_string: 'x', new_string: SMALL } as never)
+  expect(denied(await edit())).toBe(false)
+  expect(denied(await edit())).toBe(true)
+  await $.command.run({ command: 'delegate', args: 'pause' } as never)
+  expect(denied(await edit())).toBe(false)
+})
+

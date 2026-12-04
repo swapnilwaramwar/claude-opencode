@@ -32,6 +32,7 @@ declare module 'claude-code' {
       run: Shaped<RunView | null>
       toasted: Shaped<string | null>
       paused: Shaped<boolean>
+      written: Shaped<Record<string, number>>
     }
   }
 }

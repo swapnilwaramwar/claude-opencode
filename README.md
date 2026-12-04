@@ -63,7 +63,9 @@ the panel.
 The mod also adds the workflow to Claude's system prompt, and an edit-size guard. In a project that has a
 `.delegate/` folder, when Claude tries to write more than 60 lines of code in one edit, the guard sends the edit
 back with the workflow. Test files (the project's `test_globs`), `PLAN.md`, other documents and files outside the
-project are never blocked. Set `"big_edit_lines"` in `.delegate/config.json` to change the limit. For generated
+project are never blocked. Set `"big_edit_lines"` in `.delegate/config.json` to change the limit. Small edits add
+up: once the code written directly to one file in this session passes `"big_edit_total_lines"` (default three times
+`big_edit_lines`), the guard sends the next edit back too; the count starts again with each delegated run. For generated
 files, migrations or schemas, `/delegate pause` turns the guard off for this session only, and `/delegate resume`
 turns it back on.
 

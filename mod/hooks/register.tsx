@@ -14,6 +14,8 @@ const run = atom({ plugin: 'delegate', key: 'run' } as const, null, { shape: 'ru
 const toasted = atom({ plugin: 'delegate', key: 'toasted' } as const, null, { shape: 'toasted-1' })
 // Session state: `/delegate pause` turns the big-edit guard off in this session only.
 const paused = atom({ plugin: 'delegate', key: 'paused' } as const, false, { shape: 'paused-1' })
+// Lines of code Claude wrote directly to each project file this session; a new delegated run starts it again.
+const written = atom({ plugin: 'delegate', key: 'written' } as const, {}, { shape: 'written-1' })
 
 const WORKFLOW = [
   'Delegation workflow (standing preference of this user).',
@@ -179,6 +181,7 @@ async function poll($: EngineInterface) {
   }
   if (next.status === 'running' && (!before || before.runId !== next.runId || before.status !== 'running')) {
     void $.ui.open({ id: PANE, title: TITLE })
+    if (!before || before.runId !== next.runId) await update($, written, () => ({}))
   }
   const isDone = ['checked', 'failed', 'timed_out', 'provider_error', 'cancelled'].includes(next.status) ||
     (next.status === 'finished' && before?.status === 'finished')
@@ -216,10 +219,21 @@ async function guard($: EngineInterface, filePath: string, text: string) {
   if (/(^|\/)(tests?|__tests__|spec)\//.test(inside) || inside.startsWith('.delegate/')) return null
   const uses = await $.fs.stat(`${root}/.delegate`).catch(() => null)
   if (!uses || uses.kind !== 'dir') return null
-  const { limit, testGlobs } = await projectConfig($, root)
+  const { limit, totalLimit, testGlobs } = await projectConfig($, root)
   if (testGlobs.some(glob => globToRegExp(glob).test(inside))) return null
   const lineCount = text.split('\n').length
-  if (lineCount <= limit) return null
+  if (lineCount <= limit) {
+    // Many small edits to one file add up: past the total, the change belongs in a step too.
+    const soFar = (await read($, written))?.[inside] ?? 0
+    if (soFar + lineCount <= totalLimit) {
+      await update($, written, counts => ({ ...(counts ?? {}), [inside]: soFar + lineCount }))
+      return null
+    }
+    return `delegate: this project uses the delegate workflow. ${soFar} lines of code were already written directly to ${inside} in this session, and this ` +
+      `edit adds ${lineCount}. Small edits that add up to a big change go through a PLAN.md step too: run ` +
+      '`delegate run <N>`. The count starts again with the next delegated run; `/delegate pause` turns the guard ' +
+      'off for this session (or raise "big_edit_total_lines" in .delegate/config.json).'
+  }
   return `delegate: this project uses the delegate workflow and this edit writes ${lineCount} lines of code. ` +
     'Put it in a PLAN.md step with acceptance tests and run `delegate run <N>` so opencode writes it. ' +
     `If this is genuinely a small review fix, keep it under ${limit} lines ` +
@@ -242,18 +256,21 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${source}$`, 's')
 }
 
-async function projectConfig($: EngineInterface, root: string): Promise<{ limit: number, testGlobs: string[] }> {
+async function projectConfig($: EngineInterface, root: string): Promise<{ limit: number, totalLimit: number, testGlobs: string[] }> {
   const text = await $.fs.read(`${root}/.delegate/config.json`).catch(() => null)
-  let config: { big_edit_lines?: unknown, test_globs?: unknown } = {}
+  let config: { big_edit_lines?: unknown, big_edit_total_lines?: unknown, test_globs?: unknown } = {}
   try {
     config = text ? JSON.parse(text) : {}
   } catch {
     config = {}
   }
   const value = config.big_edit_lines
+  const total = config.big_edit_total_lines
   const globs = config.test_globs
+  const limit = typeof value === 'number' && value > 0 ? value : BIG_EDIT_LINES
   return {
-    limit: typeof value === 'number' && value > 0 ? value : BIG_EDIT_LINES,
+    limit,
+    totalLimit: typeof total === 'number' && total > 0 ? total : 3 * limit,
     testGlobs: Array.isArray(globs) ? globs.filter((g): g is string => typeof g === 'string') : DEFAULT_TEST_GLOBS,
   }
 }

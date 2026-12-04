@@ -123,7 +123,7 @@ Rules that follow from it:
 - **What:** with `--format json`, record elapsed time, tokens and cost in `current.json`. The panel header shows
   `Step 4 · running · 38s · 14k tok · $0.00`. `delegate status` prints the totals per step.
 
-### 12. Guard escape hatch: DONE (mod; the optional per-file line count is not done)
+### 12. Guard escape hatch: DONE (mod, with the per-file line count: `big_edit_total_lines`)
 - **What:** `/delegate pause` turns the edit-size guard off for this session (for generated files, migrations
   or schemas), and `/delegate resume` turns it back on. Optional: count lines per file across several edits, so
   splitting one big change into small edits does not get around it.
