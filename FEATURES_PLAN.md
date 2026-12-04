@@ -134,8 +134,8 @@ Rules that follow from it:
 ---
 
 ## Open-source chores (any time)
-- GitHub Actions: run the suite on Python 3.10-3.13, on Linux and macOS. It needs no network or opencode.
+- GitHub Actions: DONE (Python 3.10-3.13, Linux and macOS). macOS jobs are sometimes cancelled when GitHub has no runner free.
 - A demo GIF of a full run (panel, toast, `delegate diff`) at the top of the README.
-- A square icon for the mod (`mod/.claude-plugin/icon.png`, 512 px or more) for the plugin directory.
-- `CONTRIBUTING.md`: how a step is written, how to run both test suites.
+- A square icon for the mod: DONE as `mod/.claude-plugin/icon.svg` (the validator accepts SVG).
+- `CONTRIBUTING.md`: DONE.
 - Type-check the mod with `tsc -p mod` in CI (`tsc` is not installed locally yet).

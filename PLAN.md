@@ -866,3 +866,8 @@ worker took, so a change like Step 11 cannot be measured.
 - Mod (Claude): the panel header shows `Step N · status · 1m 23s · 14k tok · $0.00` (a running step counts from its start; over an hour it shows `5h 10m`). Mod tests 18/18.
 - Step tests: 11 passed / 0 failed   Full suite: 177 passed / 0 failed (`tests/parallel.py`)
 
+### Release (Claude): v0.5.0
+- v0.3, v0.4 and v0.5 of FEATURES_PLAN.md are done (Steps 10-19 plus the mod work). Version 0.5.0 in `delegate.py`, the mod's `plugin.json` and `tests/test_setup.py`.
+- Chores: `CONTRIBUTING.md` (written by a Sonnet subagent, checked by Claude), the mod icon (`mod/.claude-plugin/icon.svg`), the CI matrix was already there. CI note: every cancelled macOS job so far was "The job was not acquired by Runner", a GitHub capacity limit; every job that ran passed.
+- Not done: the demo GIF (needs a real recorded run, and the free quotas are out today); `tsc -p mod` in CI (the mod's tsconfig extends types the engine writes at load time, which CI does not have; `claude plugin validate mod` type-checks locally and is clean); the optional per-file line count in the guard; measuring turns and time before and after Step 11 on real runs (now possible with `"usage": true`).
+

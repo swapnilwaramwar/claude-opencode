@@ -340,10 +340,10 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.3.0: auto-retry, scoped handoff, `delegate cancel` and `delegate revert` joined the v0.2 referee.
-The next features (other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
-under one rule: nothing may slow down the normal path.
-
+This is v0.5.0. Since v0.2: auto-retry, scoped handoff, `delegate cancel` and `delegate revert` (v0.3); tests in
+any folder, globs in the allowed list, other test runners, other workers and parallel steps in worktrees (v0.4);
+time, turns, tokens and cost of every run, the diff stat and `/delegate pause` (v0.5). What is still open is in
+[FEATURES_PLAN.md](FEATURES_PLAN.md), under one rule: nothing may slow down the normal path.
 claude-opencode was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and
 review.
 
@@ -357,7 +357,8 @@ claude plugin test mod
 ```
 
 `python3 tests/parallel.py` runs the same Python tests with one process per module, about three times faster.
-The tests never call the real opencode: they point `DELEGATE_OPENCODE` at a fake script.
+The tests never call the real opencode: they point `DELEGATE_OPENCODE` at a fake script. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how a change is made.
 
 ## License
 

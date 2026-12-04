@@ -16,7 +16,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.5.0"
 DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free"
 DEFAULT_TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests"]
 DEFAULT_TIMEOUT_SECONDS = 1800
