@@ -154,3 +154,17 @@ test('a run stopped by a provider error gets one toast naming the error', async 
   expect(toasts.length).toBe(1)
   expect(toasts[0]).toContain('Step 9: provider error (Free usage limit reached)')
 })
+
+test('a cancelled run gets one toast that says so', async ($, on) => {
+  const toasts: string[] = []
+  on('ui.toast', (_: unknown, e: unknown) => {
+    toasts.push(JSON.stringify(e))
+    return { value: undefined }
+  })
+  engine(on, { [`${ROOT}/.delegate/current.json`]: run('12', 'cancelled', { stopped_because: 'cancelled' }) }, DELEGATE_PROJECT)
+  await $.session.start({ cwd: ROOT, surface: 'desktop', isInteractive: true } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  await $.command.run({ command: 'delegate', args: '' } as never)
+  expect(toasts.length).toBe(1)
+  expect(toasts[0]).toContain('Step 12: cancelled')
+})

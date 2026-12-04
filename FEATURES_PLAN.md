@@ -72,7 +72,7 @@ Rules that follow from it:
 - **Speed:** makes runs faster. Measure turns and time on three real steps before and after.
 - **Tests:** the prompt holds the step text and not the other steps; `--file` arguments match the allowed list.
 
-### 4. `delegate cancel`
+### 4. `delegate cancel`: DONE in Step 12
 - **What:** stop the running worker of this project (the process group from `current.json`), status
   `cancelled`, still write the log and run the check unless `--no-check`. The panel shows it in red.
 - **Tests:** cancel a sleeping fake; cancel with no run returns 2.

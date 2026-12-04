@@ -124,7 +124,7 @@ async function poll($: EngineInterface) {
   if (next.status === 'running' && (!before || before.runId !== next.runId || before.status !== 'running')) {
     void $.ui.open({ id: PANE, title: TITLE })
   }
-  const isDone = ['checked', 'failed', 'timed_out', 'provider_error'].includes(next.status) ||
+  const isDone = ['checked', 'failed', 'timed_out', 'provider_error', 'cancelled'].includes(next.status) ||
     (next.status === 'finished' && before?.status === 'finished')
   // Claimed before any await, so overlapping polls (timer, /delegate, session start) toast a run once;
   // the stored atom keeps it once across reloads.
@@ -136,6 +136,8 @@ async function poll($: EngineInterface) {
       ? `provider error (${current.provider_error ?? 'see log'})`
       : next.status === 'timed_out'
       ? `stopped (${current.stopped_because ?? 'watchdog'})`
+      : next.status === 'cancelled'
+      ? 'cancelled'
       : next.status === 'failed'
       ? 'opencode failed'
       : next.check
@@ -222,7 +224,7 @@ export const register: Register = on => {
     }
     const room = Math.max(4, (e.viewport?.rows ?? 30) - 8)
     const color = view.status === 'running' ? 'yellow'
-      : ['failed', 'timed_out', 'provider_error'].includes(view.status) || view.check?.passed === false ? 'red' : 'green'
+      : ['failed', 'timed_out', 'provider_error', 'cancelled'].includes(view.status) || view.check?.passed === false ? 'red' : 'green'
     return (
       <Box flexDirection="column">
         <Text bold color={color}>Step {view.step} · {view.status}</Text>

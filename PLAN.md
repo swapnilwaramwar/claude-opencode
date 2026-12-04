@@ -421,6 +421,36 @@ to say so. The worker can fix that itself if it gets the failing lines back, in 
 
 ---
 
+## Step 12: `delegate cancel`
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** the only way to stop a worker that went the wrong way is to find and kill its process by hand. Then
+no log end, no check and no status are written.
+
+**Change (in `delegate.py`, standard library only):**
+- `delegate cancel [--no-check] [--root R]`. When `.delegate/current.json` does not say `"status": "running"` with
+  a live `"pid"`, print `No run in progress` and return 2.
+- Otherwise it writes the request file `.delegate/cancel.json`: `{"requested": <now_iso()>, "no_check": <bool>}`,
+  then waits (checking every 0.2 s, at most 20 s) until `current.json` no longer says `"running"`, prints
+  `Cancelled Step <step>` and returns 0. If the run still says `"running"` after 20 s, print
+  `The run did not stop within 20 s` and return 1.
+- `run_worker` gets one more parameter, `cancel_path`. Its watchdog loop (already every 0.2 s) stops the worker
+  when that file exists, by the same stop path as the watchdog, with `stopped_because = "cancelled"`. The wait
+  after the worker closed its output also checks the file every 0.2 s (in slices, not one long `wait`).
+- `cmd_run`: deletes a stale `.delegate/cancel.json` before the first attempt. After a cancel: no fallback model,
+  no retry, `"status": "cancelled"` (also after the check), `"stopped_because": "cancelled"`. The log is kept as
+  it is. The run is checked unless `run --no-check` was given or the request says `"no_check": true`. It
+  deletes `.delegate/cancel.json` before it returns, and returns 1.
+- `delegate status` shows `stopped: cancelled` (the existing `stopped:` line).
+- **Speed:** one `exists()` call per watchdog tick (0.2 s). A normal run waits no longer than now.
+- `README.md`: `delegate cancel [--no-check]` row in the Commands table; `cancelled` in the list of statuses if
+  there is one.
+
+**Done when:** `python3 -m unittest tests.test_cancel -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -513,3 +543,11 @@ to say so. The worker can fix that itself if it gets the failing lines back, in 
 - Not done or unsure: no real opencode run; `--file` placement after the prompt is only tested with the fake script.
 - Reviewer should look at: the retry command (attempt > 1) gets no `--file`; a step with a missing PLAN section gives an empty step text in the prompt.
 - Review (Claude): opencode and OpenRouter free quotas were both out, so a Sonnet subagent wrote this step from the spec. Claude checked the diff and confirmed with the real opencode 1.19.3 that `<prompt> --file a --file b --print-logs` parses as one message plus two files, and that opencode refuses to start (`Error: File not found`) on a missing file, which is why missing files are skipped. Not measured yet: turns and time before and after on real steps (needs quota).
+
+### Step 12: `delegate cancel`: DONE
+- Changed: `delegate.py`: new `cmd_cancel` and `cancel` subcommand; `run_worker` takes `cancel_path` (one `exists()` per 0.2 s tick, post-close wait is now 0.2 s slices); `cmd_run` deletes stale/own `cancel.json`, never falls back or retries after a cancel, honours `no_check` from the request, status `cancelled`.
+- Changed: `README.md`: `delegate cancel [--no-check]` row in the Commands table.
+- Step tests: 7 passed / 0 failed   Full suite: 107 passed / 0 failed
+- Not done or unsure: README has no list of statuses, so `cancelled` is only in the new row. `current.json` already says `cancelled` before the check ends (cancel returns then).
+- Reviewer should look at: the post-close wait loop in `run_worker`, and the `break` after a cancel in the fallback loop of `cmd_run`.
+- Review (Claude): written by a Sonnet subagent (free quotas out). Diff matches the spec; a cancel never falls back or retries; the post-close wait now runs in 0.2 s slices with the same limit. Accepted as is: `delegate cancel` returns once the status leaves `running`, which happens before the check ends (the same as `timed_out`). Mod (Claude): `cancelled` runs are red and get one toast `Step N: cancelled`; mod tests 11/11. Full suite 107/107 (25 s, over the 20 s budget: see follow-up in Step 10).

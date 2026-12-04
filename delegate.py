@@ -661,7 +661,7 @@ def new_run_dir(root, step):
     return run_id, run_dir
 
 
-def run_worker(root, command, log_handle, timeout, idle):
+def run_worker(root, command, log_handle, timeout, idle, cancel_path=None):
     """One worker attempt. Returns (exit_code, stopped_because, provider_error)."""
     # opencode reads its project folder from PWD, which still names the caller's folder after a cwd change.
     process = subprocess.Popen(
@@ -706,15 +706,27 @@ def run_worker(root, command, log_handle, timeout, idle):
         if now - last_line[0] > idle:
             stopped_because = "idle"
             break
+        if cancel_path is not None and cancel_path.exists():
+            stopped_because = "cancelled"
+            break
     if stopped_because is None and found:
         stopped_because = "provider_error"
     if stopped_because is None:
         # opencode can close its output and still not exit: give it the idle time, then stop it.
         remaining = max(0.0, min(idle, timeout - (time.monotonic() - started)))
-        try:
-            process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            stopped_because = "idle"
+        wait_until = time.monotonic() + remaining
+        while True:
+            try:
+                process.wait(timeout=max(0.0, min(0.2, wait_until - time.monotonic())))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if cancel_path is not None and cancel_path.exists():
+                stopped_because = "cancelled"
+                break
+            if time.monotonic() >= wait_until:
+                stopped_because = "idle"
+                break
     if stopped_because is not None:
         stop_worker(process, reader)
     return process.wait(), stopped_because, (found[0] if found else None)
@@ -741,6 +753,10 @@ def cmd_run(args):
             if isinstance(pid, int) and pid_alive(pid):
                 print(f"A run is already in progress (pid {pid})")
                 return 2
+
+    cancel_path = root / ".delegate" / "cancel.json"
+    cancel_path.unlink(missing_ok=True)  # a stale request must not cancel this run
+    cancel_no_check = False
 
     model = resolve_model(root, args.model)
     timeout = resolve_timeout(root, args.timeout)
@@ -778,7 +794,7 @@ def cmd_run(args):
 
     fallbacks = [] if args.no_fallback else resolve_fallbacks(root)
     models = [model] + [name for name in fallbacks if name != model]
-    stopped_status = {"provider_error": "provider_error", "idle": "timed_out", "timeout": "timed_out"}
+    stopped_status = {"provider_error": "provider_error", "idle": "timed_out", "timeout": "timed_out", "cancelled": "cancelled"}
 
     # Start time in milliseconds for session lookup
     run_started_ms = int(time.time() * 1000)
@@ -845,8 +861,14 @@ def cmd_run(args):
                     command.extend(attach_args(root, step))
                 command.extend(["--print-logs", "--log-level", "ERROR"])
 
-                exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle)
+                exit_code, stopped_because, provider_error = run_worker(root, command, log_handle, timeout, idle, cancel_path)
                 state["provider_error"] = provider_error
+                if stopped_because == "cancelled":
+                    try:
+                        cancel_no_check = bool(json.loads(cancel_path.read_text()).get("no_check"))
+                    except (OSError, ValueError, AttributeError):
+                        pass
+                    break
 
                 if stopped_because != "provider_error" or attempt > 1 or index + 1 >= len(models):
                     break
@@ -874,7 +896,7 @@ def cmd_run(args):
         # Run check unless --no-check
         check_passed = True
         verdict = None
-        if not args.no_check:
+        if not (args.no_check or cancel_no_check):
             _, verdict, _ = perform_check(root, step)
             state["check"] = verdict
             # Copy check.json to attempt dir
@@ -912,7 +934,35 @@ def cmd_run(args):
 
         # No retry or check passed
         final_passed = (exit_code == 0 and check_passed and stopped_because is None)
+        cancel_path.unlink(missing_ok=True)
         return 0 if final_passed else 1
+
+
+def cmd_cancel(args):
+    root = Path(args.root)
+    current_path = root / ".delegate" / "current.json"
+    try:
+        current = json.loads(current_path.read_text())
+    except (OSError, ValueError):
+        current = {}
+    pid = current.get("pid") if isinstance(current, dict) else None
+    if not (isinstance(current, dict) and current.get("status") == "running"
+            and isinstance(pid, int) and pid_alive(pid)):
+        print("No run in progress")
+        return 2
+    write_json(root / ".delegate" / "cancel.json", {"requested": now_iso(), "no_check": bool(args.no_check)})
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        time.sleep(0.2)
+        try:
+            state = json.loads(current_path.read_text())
+        except (OSError, ValueError):
+            continue
+        if state.get("status") != "running":
+            print(f"Cancelled Step {current.get('step')}")
+            return 0
+    print("The run did not stop within 20 s")
+    return 1
 
 
 def cmd_check(args):
@@ -986,6 +1036,11 @@ def main(argv=None):
     run_parser.add_argument("--no-check", action="store_true")
     run_parser.add_argument("--root", default=".")
     run_parser.set_defaults(func=cmd_run)
+
+    cancel_parser = subparsers.add_parser("cancel")
+    cancel_parser.add_argument("--no-check", action="store_true")
+    cancel_parser.add_argument("--root", default=".")
+    cancel_parser.set_defaults(func=cmd_cancel)
 
     check_parser = subparsers.add_parser("check")
     check_parser.add_argument("step")

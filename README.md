@@ -107,6 +107,7 @@ Every command takes `--root DIR` (default: the current folder).
 | `delegate check N` | Checks the latest run of Step N again. First line: `Step N check: PASS` or `FAIL`. Returns 0 on PASS, 1 on FAIL, 2 when there is no run. |
 | `delegate diff N` | Prints the `diff.patch` of the latest run of Step N. |
 | `delegate status [--json]` | Shows the latest run: step, status, model, times, why it stopped, check result. |
+| `delegate cancel [--no-check]` | Stops the running worker (no fallback model, no retry), checks the run unless `--no-check`, sets the status to `cancelled` and waits up to 20 s for the run to end. Returns 0 when stopped, 1 if it did not stop in 20 s, 2 when no run is in progress. |
 | `delegate --version` | Prints the version. |
 
 ```sh
@@ -269,8 +270,8 @@ spaces, then try again.
 
 ## Status and roadmap
 
-This is v0.2.1 plus two v0.3 features: auto-retry and scoped handoff. The next features (`delegate cancel` and
-`delegate revert`, other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
+This is v0.2.1 plus three v0.3 features: auto-retry, scoped handoff and `delegate cancel`. The next features
+(`delegate revert`, other languages and test runners, other workers, parallel steps) are planned in [FEATURES_PLAN.md](FEATURES_PLAN.md),
 under one rule: nothing may slow down the normal path.
 
 claude-opencode was built with itself: `PLAN.md` holds every step, and the Progress log holds every worker report and
