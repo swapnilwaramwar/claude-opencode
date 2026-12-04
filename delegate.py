@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -892,7 +893,180 @@ def run_worker(root, command, log_handle, timeout, idle, cancel_path=None):
     return process.wait(), stopped_because, (found[0] if found else None)
 
 
+MISSING = "missing"
+
+
+def worktree_start(root, step):
+    """Create a detached worktree and copy Claude's uncommitted state into it."""
+    root = Path(root)
+    base = root / ".delegate" / "worktrees"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    wt = base / f"{step}-{stamp}"
+    suffix = 2
+    while wt.exists():
+        wt = base / f"{step}-{stamp}-{suffix}"
+        suffix += 1
+    base.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        ["git", "worktree", "add", "--detach", str(wt), "HEAD"],
+        cwd=root, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        print(f"git worktree add failed: {result.stderr.strip()}")
+        return None
+    for rel, digest in snapshot(root)["files"].items():
+        target = wt / rel
+        if digest is None:
+            if not target.is_dir():  # a folder here (a submodule) is git's business, not ours
+                target.unlink(missing_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / rel, target)
+    config = root / ".delegate" / "config.json"
+    if config.exists():
+        (wt / ".delegate").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(config, wt / ".delegate" / "config.json")
+    print(f"worktree: {wt.relative_to(root).as_posix()}")
+    return wt
+
+
+def read_or_missing(path):
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return MISSING
+
+
+def merge_one(root, rel, ours, base, theirs):
+    """Return (ok, result) where result is bytes or MISSING."""
+    if ours == base:
+        return True, theirs
+    if theirs == base:
+        return True, ours
+    if MISSING in (ours, base, theirs):
+        return False, None
+    try:
+        for data in (ours, base, theirs):
+            data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, None
+    command = ["git", "merge-file", "-p"]
+    if rel == "PLAN.md":
+        command.append("--union")
+    with tempfile.TemporaryDirectory() as folder:
+        paths = []
+        for name, data in (("ours", ours), ("base", base), ("theirs", theirs)):
+            path = Path(folder) / name
+            path.write_bytes(data)
+            paths.append(str(path))
+        try:
+            result = subprocess.run(command + paths, cwd=root, capture_output=True)
+        except OSError:
+            return False, None
+    if result.returncode != 0:
+        return False, None
+    return True, result.stdout
+
+
+def worktree_merge(root, wt, step, inner_dir):
+    root = Path(root)
+    try:
+        check = json.loads((inner_dir / "check.json").read_text())
+    except (OSError, ValueError):
+        check = {}
+    paths = sorted(set(check.get("changed_files", [])) | {"PLAN.md"})
+    results = {}
+    conflicts = []
+    for rel in paths:
+        base = read_or_missing(inner_dir / "before" / rel)
+        if base == MISSING:
+            shown = subprocess.run(
+                ["git", "show", f"HEAD:{rel}"], cwd=wt, capture_output=True
+            )
+            if shown.returncode == 0:
+                base = shown.stdout
+        theirs = read_or_missing(wt / rel)
+        ours = read_or_missing(root / rel)
+        ok, result = merge_one(root, rel, ours, base, theirs)
+        if ok:
+            results[rel] = (result, ours)
+        else:
+            conflicts.append(rel)
+    if conflicts:
+        print(f"not merged: conflict in {', '.join(conflicts)}; the worktree is kept: {wt}")
+        return 1
+    written = 0
+    for rel, (result, ours) in results.items():
+        if result == ours:
+            continue
+        written += 1
+        target = root / rel
+        if result == MISSING:
+            target.unlink(missing_ok=True)
+            remove_empty_parents(root, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(result)
+    destination = root / ".delegate" / "runs" / inner_dir.name
+    shutil.copytree(inner_dir, destination, dirs_exist_ok=True)
+    subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
+                   cwd=root, capture_output=True, text=True)
+    print(f"merged Step {step} from its worktree: {written} files")
+    return 0
+
+
+def cmd_run_worktree(args):
+    root = Path(args.root)
+    step = args.step
+    try:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=root, capture_output=True, text=True,
+        )
+        inside = probe.returncode == 0 and probe.stdout.strip() == "true"
+    except OSError:
+        inside = False
+    if not inside:
+        print("--worktree needs a git repository")
+        return 2
+    plan = root / "PLAN.md"
+    if not plan.exists() or not any(
+        line.startswith(f"## Step {step}:") for line in plan.read_text().splitlines()
+    ):
+        print(f"No '## Step {step}:' in PLAN.md")
+        return 2
+    wt = worktree_start(root, step)
+    if wt is None:
+        return 2
+    code = cmd_run(argparse.Namespace(**{**vars(args), "root": str(wt), "worktree": False}))
+    if code != 0:
+        print(f"not merged: the check did not pass; the worktree is kept: {wt}")
+        return code
+    inner_dir = latest_run_dir(wt, step)
+    if inner_dir is None:
+        print(f"not merged: no run folder found; the worktree is kept: {wt}")
+        return 1
+    lock = root / ".delegate" / "merge.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                print(f"not merged: could not get the merge lock; the worktree is kept: {wt}")
+                return 1
+            time.sleep(0.1)
+    try:
+        return worktree_merge(root, wt, step, inner_dir)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
 def cmd_run(args):
+    if getattr(args, "worktree", False):
+        return cmd_run_worktree(args)
     root = Path(args.root)
     step = args.step
     plan = root / "PLAN.md"
@@ -1296,6 +1470,7 @@ def main(argv=None):
     run_parser.add_argument("--retries", type=int)
     run_parser.add_argument("--no-fallback", action="store_true")
     run_parser.add_argument("--no-check", action="store_true")
+    run_parser.add_argument("--worktree", action="store_true")
     run_parser.add_argument("--root", default=".")
     run_parser.set_defaults(func=cmd_run)
 

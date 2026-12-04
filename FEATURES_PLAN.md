@@ -110,7 +110,7 @@ Rules that follow from it:
   template with `{model}`, `{title}` and `{prompt}`. The checks do not change: they never trusted the worker.
 - **Tests:** a custom template runs the fake; presets build the expected argv.
 
-### 10. Parallel steps in git worktrees (`--worktree`)
+### 10. Parallel steps in git worktrees (`--worktree`): DONE in Step 18 (panel rows: mod)
 - **What:** run independent steps at the same time, each in its own `git worktree`. Bring a step's patch back
   only when its check passes. One panel row per running step.
 - **Speed:** the main win of v0.4: two or three steps at the same time.

@@ -613,6 +613,51 @@ drive any command-line agent; only the command that starts the worker is opencod
 
 ---
 
+## Step 18: parallel steps in git worktrees (`run --worktree`)
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** independent steps run one after another, so two or three free-model runs that could overlap take
+two or three times as long.
+
+**Change (in `delegate.py`, standard library only):**
+- `delegate run N --worktree` (git projects only; otherwise print `--worktree needs a git repository` and
+  return 2). Claude starts several of these at the same time, one per independent step.
+- **Start:** `wt = root/.delegate/worktrees/<step>-<UTC stamp with microseconds>` (add `-2`, `-3` if it exists).
+  `git worktree add --detach <wt> HEAD`. Then copy Claude's uncommitted state into it: for every entry of
+  `snapshot(root)["files"]`, copy `root/<path>` to `wt/<path>` (create folders) when its hash is not `None`,
+  else delete `wt/<path>`. Copy `root/.delegate/config.json` to `wt/.delegate/config.json` when it exists.
+  Print `worktree: <wt relative to root>`.
+- **Run:** call `cmd_run` in-process with the same arguments but `root = wt` and `worktree = False`. The inner
+  run keeps everything it does today (its own `wt/.delegate/current.json`, runs folder, check, retries). The
+  main tree's `.delegate/current.json` is not written, so worktree runs never block each other or a normal run.
+- **Merge back**, only when the inner run returned 0 (check passed). Under a lock (`root/.delegate/merge.lock`,
+  created with `os.open(..., O_CREAT | O_EXCL)`, retried every 0.1 s for up to 30 s, always removed after):
+  - The paths: the inner check's `changed_files` plus `PLAN.md`.
+  - For each path: `base` = the inner run's `before/<path>` copy, else `git show HEAD:<path>` in the worktree,
+    else "missing"; `theirs` = the worktree's file now (or "missing"); `ours` = the main tree's file now (or
+    "missing").
+    - `ours == base`: the result is `theirs`. `theirs == base`: the result is `ours`.
+    - otherwise, when all three exist as text: `git merge-file -p <ours> <base> <theirs>` on temporary copies
+      (exit code 0 = clean result in stdout; > 0 = conflicts). Anything else (a delete on one side and an edit
+      on the other, binary content, conflicts) is a **conflict**.
+    - `PLAN.md` is merged with `git merge-file -p --union` instead: reports are only appended, and two steps
+      that finish together append theirs at the same place, so both sides' lines are kept and it never conflicts.
+  - Work out every result first. If any path conflicts: change **nothing** in the main tree, keep the
+    worktree, print `not merged: conflict in <paths>; the worktree is kept: <wt>` and return 1.
+  - Otherwise write every result (a "missing" result deletes the file), copy the inner run folder
+    `wt/.delegate/runs/<run_id>/` to `root/.delegate/runs/<run_id>/`, remove the worktree with
+    `git worktree remove --force <wt>`, print `merged Step <N> from its worktree: <k> files` and return 0.
+- When the inner run did not return 0: keep the worktree, print
+  `not merged: the check did not pass; the worktree is kept: <wt>` and return the inner code.
+- **Speed:** a normal run (without `--worktree`) does not change at all.
+- `README.md`: a "Parallel steps" section: when to use it (independent steps, different files), what is copied
+  into the worktree, the merge rules, and what happens on a conflict or a failed check.
+
+**Done when:** `python3 -m unittest tests.test_worktree -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -755,3 +800,11 @@ drive any command-line agent; only the command that starts the worker is opencod
 - Not done or unsure: `codex` and `gemini` presets were not run for real (tests use fakes). Provider-error detection still reads opencode-style log lines only.
 - Reviewer should look at: the runner name logic in `cmd_run` (preset name vs `custom`) and that the opencode argv branch is unchanged.
 - Review (Claude): written by a Sonnet subagent. Diff matches the spec; the opencode command is unchanged, and `{prompt}` is replaced last, so braces in a prompt are safe. Presets checked against `codex exec --help` (`-m`, `--sandbox workspace-write`) and `gemini --help` (`-m`, `--approval-mode auto_edit`, `-p`); the real programs were not started (it would spend the user's quota). README: say that `model` and `fallback_models` must be names the chosen worker knows. Provider-error detection still reads opencode's log format only; the `Error: ` prefix rule may catch other tools.
+
+### Step 18: parallel steps in git worktrees: DONE
+- Changed: `delegate.py`: `--worktree` flag, `cmd_run_worktree` plus helpers (`worktree_start`, `merge_one`, `worktree_merge`); `cmd_run` delegates first when `args.worktree` is set.
+- Changed: `README.md`: new "Parallel steps" section.
+- Step tests: 8 passed / 0 failed   Full suite: 166 passed / 0 failed
+- Not done or unsure: if the worktree cannot be created, the run returns 2 with the git error; `.delegate/runs` copy uses `dirs_exist_ok`.
+- Reviewer should look at: `merge_one` (base fallback to `git show HEAD:<path>`), the lock loop, and that the printed "files" count includes PLAN.md.
+- Review (Claude): written by a Sonnet subagent. Claude read the start and merge code in full: the 3-way rules match the spec, nothing is written when any path conflicts, the lock is released in a `finally`, a normal run is untouched. Fixed: a deleted path that is now a folder (a submodule) no longer crashes the start; the merge message counts only the files actually written. Worktree tests 3/3 runs green. README: how to drop a kept worktree.

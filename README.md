@@ -267,6 +267,29 @@ as before. `current.json` records the runner as `opencode`, the preset name or `
 `run_id` is `STEP-<UTC time as %Y%m%dT%H%M%S%f>`, for example `2-20261204T120000123456`. If that folder already
 exists, `-2`, then `-3`, and so on is added, so no two runs share one folder.
 
+## Parallel steps
+
+`delegate run N --worktree` runs a step in its own git worktree, so independent steps can run at the same time
+(start one `delegate run` per step). Use it only for steps that touch different files. It needs a git repository;
+otherwise it prints `--worktree needs a git repository` and returns 2.
+
+- **Start:** the worktree is `.delegate/worktrees/<step>-<UTC stamp>` (detached at `HEAD`). Claude's uncommitted
+  state is copied in first: every changed or new file, deleted files are removed, and `.delegate/config.json`.
+- **Run:** the normal run happens inside the worktree. The main tree's `current.json` is not written, so
+  worktree runs never block each other or a normal run.
+- **Merge:** only when the check passed, under a lock (`.delegate/merge.lock`). For the changed files plus
+  `PLAN.md`, the result is the worktree's file if the main tree did not change it, the main tree's file if the
+  worktree did not change it, and otherwise a three-way text merge (`git merge-file`). `PLAN.md` is merged with
+  `--union`, so reports from steps that finish together are all kept. The run folder is copied to the main tree
+  and the worktree is removed.
+- **Conflict:** a delete against an edit, binary content or overlapping edits. Nothing is changed in the main
+  tree, the worktree is kept, and `delegate` prints `not merged: conflict in <paths>; the worktree is kept: <wt>`
+  and returns 1.
+- **Failed check:** the worktree is kept and `delegate` prints
+  `not merged: the check did not pass; the worktree is kept: <wt>`.
+- **A kept worktree** is a normal git worktree: look at it, fix it, or drop it with
+  `git worktree remove --force <wt>`.
+
 ## Speed
 
 The referee adds no waiting to a normal run:
