@@ -95,7 +95,7 @@ Rules that follow from it:
   The "outside allowed" check skips them. The mod guard reads the same list.
 - **Speed:** in git repos list the files with one `git ls-files` call plus a filter, not a walk.
 
-### 7. Globs in "Files you may edit"
+### 7. Globs in "Files you may edit": DONE in Step 15
 - **What:** a backticked entry with `*` or `?` matches with `fnmatch` (for example `src/api/*.ts`).
   Exact names work as now.
 

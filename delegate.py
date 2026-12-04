@@ -123,6 +123,15 @@ def glob_match(rel, pattern):
     return compile_glob(pattern).fullmatch(rel) is not None
 
 
+def is_pattern(entry):
+    return "*" in entry or "?" in entry
+
+
+def is_allowed(rel, allowed):
+    """An exact entry of the "Files you may edit" list, or a pattern entry (with * or ?) that glob_match accepts."""
+    return any(glob_match(rel, entry) if is_pattern(entry) else rel == entry for entry in allowed)
+
+
 def is_test_path(rel, globs):
     if rel == ".delegate" or rel.startswith(".delegate/"):
         return False
@@ -406,6 +415,8 @@ def attach_args(root, step):
     for path in paths:
         if count >= MAX_ATTACHED_FILES:
             break
+        if is_pattern(path):
+            continue  # only exact paths are attached; the worker opens pattern matches itself
         try:
             full = (Path(root) / path).resolve()
             if not full.is_relative_to(root_resolved) or not full.is_file():
@@ -491,7 +502,7 @@ def compute_verdict(root, step, old, new):
     else:
         globs = resolve_test_globs(root)
         outside_allowed = sorted(
-            p for p in changed_files if p not in allowed and not is_test_path(p, globs)
+            p for p in changed_files if not is_allowed(p, allowed) and not is_test_path(p, globs)
         )
 
     suite = run_suite(root)

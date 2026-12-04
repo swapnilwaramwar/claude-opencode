@@ -171,6 +171,8 @@ A step is a section of `PLAN.md`. The worker does one step per run.
 
 Write the tests first, and check that they fail. The step's `**Files you may edit:**` line is what the referee
 enforces: put every file the worker may touch on it, in backticks.
+An entry with `*` or `?` is a pattern: `src/api/*.ts` allows every `.ts` file directly in `src/api/` (`*` never
+crosses a folder), and `lib/**` allows everything under `lib/`. Only exact paths are attached to the prompt.
 
 ## Settings
 

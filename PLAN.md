@@ -520,6 +520,26 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 
 ---
 
+## Step 15: globs in "Files you may edit"
+
+**Files you may edit:** `delegate.py`, `README.md`
+
+**Problem:** a step that touches many files of one kind (every handler in `src/api/`) must list each file by name.
+
+**Change (in `delegate.py`, standard library only):**
+- A backticked entry of the "Files you may edit" line that contains `*` or `?` is a **pattern**; every other
+  entry is an exact path, as now. New function `is_allowed(rel, allowed)`: `True` when `rel` equals an exact
+  entry or `glob_match(rel, pattern)` is true for a pattern entry (the same `glob_match` as Step 14: `*` never
+  crosses `/`, `**` does).
+- `compute_verdict`: the "outside allowed" check uses `is_allowed`. `"allowed"` in the verdict stays the raw list.
+- `attach_args` (Step 11) skips pattern entries: only exact paths are attached.
+- **Speed:** a few regular-expression matches per changed file.
+- `README.md`: in "Writing a step", one sentence and an example (`src/api/*.ts`, `lib/**`).
+
+**Done when:** `python3 -m unittest tests.test_allowed_globs -v` passes, and the full suite passes.
+
+---
+
 ## Progress log
 
 <!-- opencode adds one report per step here, after the last ### report. -->
@@ -641,4 +661,9 @@ tests and plan is error-prone. Every run already stores what is needed to undo i
 - Measured: setUp 35 ms and a full fake run 113 ms per test, so `delegate` itself is lean; the suite was slow because it has 129 tests, and the watchdog tests waited 1-2 s each in real time.
 - Watchdog tests: idle 1 s -> 0.5 s, timeouts 2 s / 1.5 s -> 1 s / 0.8 s (same behaviour tested).
 - New `tests/parallel.py`: runs each test module in its own process at the same time and prints a unittest-style `Ran N tests` / `OK` summary. 129 tests in 8.5 s (three runs), against 26 s serial. This repo's `.delegate/config.json` uses it as `test_command`; CI keeps the serial `discover`.
+
+### Step 15: globs in "Files you may edit": DONE (written by Claude)
+- Changed: `delegate.py`: `is_pattern`, `is_allowed` (exact entry, or `glob_match` for an entry with `*` or `?`); the "outside allowed" check uses it; `attach_args` skips pattern entries. `README.md`: the pattern sentence in "Writing a step".
+- About 10 lines, so Claude wrote it directly instead of starting a worker.
+- Step tests: 4 passed / 0 failed   Full suite: 133 passed / 0 failed (`tests/parallel.py`)
 
