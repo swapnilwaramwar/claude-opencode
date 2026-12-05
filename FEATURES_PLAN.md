@@ -70,6 +70,9 @@ Rules that follow from it:
 - **What:** put the text of `## Step N` in the prompt itself, and attach the files the step lists with
   `opencode run --file <path>` (missing files are skipped). The worker still appends its report to `PLAN.md`.
 - **Speed:** makes runs faster. Measure turns and time on three real steps before and after.
+- **Measured (2026-12-05):** two small steps on a copy of the 898-line `PLAN.md`, one free model, one run each:
+  total tokens fell 29% and 23%; turns (10→9, 9→10) and time (about 28 s) did not change. Details in `PLAN.md`,
+  Release v0.5.0.
 - **Tests:** the prompt holds the step text and not the other steps; `--file` arguments match the allowed list.
 
 ### 4. `delegate cancel`: DONE in Step 12

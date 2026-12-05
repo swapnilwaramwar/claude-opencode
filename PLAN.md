@@ -869,6 +869,16 @@ worker took, so a change like Step 11 cannot be measured.
 ### Release (Claude): v0.5.0
 - v0.3, v0.4 and v0.5 of FEATURES_PLAN.md are done (Steps 10-19 plus the mod work). Version 0.5.0 in `delegate.py`, the mod's `plugin.json` and `tests/test_setup.py`.
 - Chores: `CONTRIBUTING.md` (written by a Sonnet subagent, checked by Claude), the mod icon (`mod/.claude-plugin/icon.svg`), the CI matrix was already there. CI note: every cancelled macOS job so far was "The job was not acquired by Runner", a GitHub capacity limit; every job that ran passed.
-- Not done: the demo GIF (needs a real recorded run, and the free quotas are out today); measuring turns and time before and after Step 11 on real runs (now possible with `"usage": true`).
+- Not done: the demo GIF (needs a real recorded run, and the free quotas are out today). The Step 11 measurement is done (next item).
+- Step 11 measured (Claude, 2026-12-05): two small steps (`slugify`, `truncate_words`) added to a copy of this 898-line `PLAN.md`, each run once by v0.2.1 (the worker reads the whole plan) and once by v0.5.0 (the step text goes in the prompt), with `openrouter/nvidia/nemotron-3.5-super-vl:free` and `--no-fallback`, each in a fresh git copy. Usage read from `opencode export`.
+
+  | Step | Version | Turns | Tokens | Uncached input | Output | Seconds |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | slugify | v0.2.1 | 10 | 351,382 | 71,494 | 1,423 | 29.5 |
+  | slugify | v0.5.0 | 9 | 250,273 | 79,059 | 1,009 | 26.9 |
+  | truncate_words | v0.2.1 | 9 | 315,082 | 69,678 | 1,499 | 29.7 |
+  | truncate_words | v0.5.0 | 10 | 243,028 | 80,320 | 1,609 | 28.9 |
+
+  Result: total tokens fall 29% and 23% (about a quarter). Turns and time do not change in a way one run can show. The saving is in cached context: the whole plan is no longer read once and then carried in every later turn. All four workers wrote correct code (the step tests and the suite pass); the check said "not passed" only because the measuring script wrote its own log inside the project. Limits: one run per cell, one free model, steps of about 10 lines; on a bigger step the plan is a smaller share of the context.
 - Mod (Claude, after the release): the guard counts the code lines written directly to each project file in this session; past `big_edit_total_lines` (default 3 x `big_edit_lines`) the next edit is sent back. The count starts again when a new delegated run starts, and `/delegate pause` turns it off. Mod tests 20/20.
 - CI (Claude, after the release): a `mod` job installs Claude Code from npm and runs `claude plugin validate mod` (failing on any `TS` error) and `claude plugin test mod`; neither needs a login (checked locally with an empty home folder). First run: all 9 jobs green.
