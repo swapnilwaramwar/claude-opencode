@@ -138,7 +138,8 @@ Rules that follow from it:
 
 ## Open-source chores (any time)
 - GitHub Actions: DONE (Python 3.10-3.13, Linux and macOS). macOS jobs are sometimes cancelled when GitHub has no runner free.
-- A demo GIF of a full run (panel, toast, `delegate diff`) at the top of the README.
+- A demo GIF of a full run (panel, toast, `delegate diff`) at the top of the README: DONE as `docs/demo.gif`
+  (a real run with a free model, recorded from the Claude window only).
 - A square icon for the mod: DONE as `mod/.claude-plugin/icon.svg` (the validator accepts SVG).
 - `CONTRIBUTING.md`: DONE.
 - Type-check the mod in CI: DONE another way. The `mod` CI job runs `claude plugin validate mod` (it type-checks;

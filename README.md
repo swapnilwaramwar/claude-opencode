@@ -7,6 +7,10 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
 
+![A real run in the Claude desktop app: the live panel follows the worker, a toast says the checks passed, and delegate diff shows the change](docs/demo.gif)
+
+*A real run: a free model adds `slugify()`, the panel follows it live, the toast reports the check, and `delegate diff` shows what changed.*
+
 ## Why
 
 Tokens from a frontier model like Claude are expensive. Most of them go into typing code, not into thinking.
